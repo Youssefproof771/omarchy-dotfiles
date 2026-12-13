@@ -1,3 +1,4 @@
+import "../denon.bar/panels" as Geometry
 import "../denon.bar/panels" as Motion
 import QtQuick
 import QtQuick.Controls
@@ -9,6 +10,8 @@ import qs.Ui
 import qs.Commons
 import qs.Commons as Commons
 import "Model.js" as Model
+import "QrModel.js" as QrModel
+import "../denon.bar/panels" as Kit
 
 Panel {
   id: root
@@ -25,12 +28,137 @@ Panel {
   function close() {
     root.controller.hide()
     cancelPasswordPrompt()
+    closeQr()
   }
 
   function cancelPasswordPrompt() {
     passwordSsid = ""
     passwordText = ""
     identityText = ""
+  }
+
+  // ---------- Solid Glass card (Package 4): Share with QR sub-view ----------
+  // The code is made by omarchy-network-qr when the sub-view opens and dropped
+  // when it closes. The password only enters shell memory when revealed with
+  // the eye; Copy pipes it from omarchy-network-password to the clipboard.
+  property bool qrOpen: false
+  property var qrRows: []
+  property int qrSize: 0
+  property bool qrLoading: false
+  property string qrError: ""
+  property string qrIface: ""
+  property string qrSsid: ""
+  property string qrSecurity: ""
+  readonly property bool qrSecured: qrSecurity !== "" && qrSecurity !== "nopass"
+  property string qrPassword: ""
+  property bool qrPasswordVisible: false
+  property string qrPasswordError: ""
+  property bool qrCopied: false
+  readonly property string lockPath: "M7,11h10a2,2 0 0 1 2,2v5a2,2 0 0 1 -2,2h-10a2,2 0 0 1 -2,-2v-5a2,2 0 0 1 2,-2zM8 11V8a4 4 0 0 1 8 0v3"
+  readonly property string qrPath: "M5,4h4a1,1 0 0 1 1,1v4a1,1 0 0 1 -1,1h-4a1,1 0 0 1 -1,-1v-4a1,1 0 0 1 1,-1zM15,4h4a1,1 0 0 1 1,1v4a1,1 0 0 1 -1,1h-4a1,1 0 0 1 -1,-1v-4a1,1 0 0 1 1,-1zM5,14h4a1,1 0 0 1 1,1v4a1,1 0 0 1 -1,1h-4a1,1 0 0 1 -1,-1v-4a1,1 0 0 1 1,-1zM14 14h2.5v2.5M20 14v6h-6v-1.5"
+  // "288.2 MBit/s" (Wi-Fi) or "1000" (Ethernet, Mb/s) as "288 Mbps".
+  readonly property string linkRateText: {
+    var raw = info.type === "ethernet" ? info.speed : info.bitrate
+    var v = parseFloat(raw)
+    if (!v || v <= 0) return ""
+    return v >= 1000 ? (v / 1000).toFixed(v % 1000 === 0 ? 0 : 1) + " Gbps" : Math.round(v) + " Mbps"
+  }
+  readonly property string qrSecurityLabel: {
+    var net = connectedWifiNetwork
+    if (net) {
+      var s = net.security
+      if (s === WifiSecurityType.Sae || s === WifiSecurityType.Wpa3SuiteB192) return "WPA3"
+      if (s === WifiSecurityType.Wpa2Psk) return "WPA2"
+      if (s === WifiSecurityType.WpaPsk) return "WPA"
+      if (s === WifiSecurityType.Owe) return "OWE"
+      if (s === WifiSecurityType.Open) return "Open"
+      if (s === WifiSecurityType.StaticWep || s === WifiSecurityType.DynamicWep) return "WEP"
+    }
+    return qrSecurity === "nopass" ? "Open" : qrSecurity
+  }
+
+  function openQr() {
+    if (!opened) open()
+    cancelPasswordPrompt()
+    detailsOpen = false
+    qrOpen = true
+    qrRows = []
+    qrSize = 0
+    qrError = ""
+    qrSsid = ""
+    qrSecurity = ""
+    dropQrPassword()
+    qrLoading = true
+    qrProc.command = info.type === "wifi" && info.iface
+      ? ["omarchy-network-qr", "--meta", info.iface]
+      : ["omarchy-network-qr", "--meta"]
+    if (qrProc.running) qrProc.running = false
+    qrProc.running = true
+  }
+  function closeQr() {
+    qrOpen = false
+    if (qrProc.running) qrProc.running = false
+    qrRows = []
+    qrSize = 0
+    qrLoading = false
+    dropQrPassword()
+  }
+  function dropQrPassword() {
+    if (qrPwProc.running) qrPwProc.running = false
+    qrPassword = ""
+    qrPasswordVisible = false
+    qrPasswordError = ""
+    qrCopied = false
+  }
+  function toggleQrPassword() {
+    if (qrPasswordVisible) { qrPasswordVisible = false; qrPassword = ""; return }
+    if (qrPwProc.running || !qrIface) return
+    qrPasswordError = ""
+    qrPwProc.command = ["omarchy-network-password", qrIface]
+    qrPwProc.running = true
+  }
+  function copyQrPassword() {
+    if (!qrIface) return
+    Quickshell.execDetached(["bash", "-c", "omarchy-network-password \"$1\" | tr -d '\\n' | wl-copy --sensitive", "_", qrIface])
+    qrCopied = true
+  }
+
+  Process {
+    id: qrProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        if (!root.qrOpen) return
+        var parsed = QrModel.parseQrOutput(text)
+        root.qrRows = parsed.matrix.rows
+        root.qrSize = parsed.matrix.size
+        root.qrSsid = parsed.meta.ssid
+        root.qrIface = parsed.meta.iface
+        root.qrSecurity = parsed.meta.security
+        if (root.qrSize > 0) root.qrError = ""
+      }
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: if (root.qrOpen && String(text || "").trim() !== "") root.qrError = "Could not make the code"
+    }
+    onExited: function(exitCode) {
+      root.qrLoading = false
+      if (root.qrOpen && (exitCode !== 0 || root.qrSize === 0) && root.qrError === "") root.qrError = "Could not make the code"
+    }
+  }
+
+  Process {
+    id: qrPwProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: if (root.qrOpen) root.qrPassword = String(text || "").trim()
+    }
+    onExited: function(exitCode) {
+      if (!root.qrOpen) { root.qrPassword = ""; return }
+      if (exitCode === 0 && root.qrPassword !== "") root.qrPasswordVisible = true
+      else root.qrPasswordError = "Password not available"
+    }
   }
 
   // Live connection details from `ip` / /sys / iw.
@@ -241,13 +369,13 @@ Panel {
     function toggleNetwork() { root.toggleNetwork() }
     // Compat routes for configs that summon the centered cards through the
     // network target; both cards are their own plugins now.
-    function showQr() { root.summonWifiQr(true) }
+    function showQr() { root.openQr() }
     function speedTest() { root.summonSpeedTest() }
     function details() { root.open(); root.detailsOpen = !root.detailsOpen }
   }
 
   function activateHeader() {
-    if (headerIndex === qrHeaderIndex) summonWifiQr()
+    if (headerIndex === qrHeaderIndex) openQr()
     else if (headerIndex === speedHeaderIndex) summonSpeedTest()
     else if (headerIndex === toggleHeaderIndex) toggleNetwork()
   }
@@ -750,22 +878,7 @@ Panel {
     return Model.requiresCredentials(security, WifiSecurityType.Open, WifiSecurityType.Owe)
   }
 
-  // Enterprise (802.1X) networks need certificate settings this panel doesn't
-  // collect, so they go to NetworkManager's own setup tool instead.
-  function isEnterpriseNetwork(ssid) {
-    var n = networkForSsid(ssid)
-    return !!n && (n.security === WifiSecurityType.Wpa2Eap || n.security === WifiSecurityType.WpaEap)
-  }
-
-  function openEnterpriseSetup() {
-    Quickshell.execDetached(["omarchy-launch-floating-terminal-with-presentation", "nmtui", "connect"])
-  }
-
   function openPasswordPrompt(ssid) {
-    if (isEnterpriseNetwork(ssid)) {
-      openEnterpriseSetup()
-      return
-    }
     if (passwordSsid !== ssid) {
       passwordText = ""
       identityText = ""
@@ -845,6 +958,26 @@ Panel {
     runNetworkAction("connect", networkForSsid(ssid), function(network) { network.connectWithPsk(passphrase) })
   }
 
+  function connectEnterprise(ssid, identity, passphrase) {
+    runNetworkAction("connect", networkForSsid(ssid), function(network) {
+      enterpriseConnect.secret = passphrase
+      enterpriseConnect.command = ["bash", "-c", Model.enterpriseConnectScript, "nmcli-eap", ssid, identity]
+      enterpriseConnect.running = true
+    })
+  }
+
+  // Creates and activates the 802.1X profile (see Model.enterpriseConnectScript).
+  // The password goes over stdin, never argv.
+  Process {
+    id: enterpriseConnect
+    property string secret: ""
+    stdinEnabled: true
+    onStarted: {
+      write(secret + "\n")
+      secret = ""
+    }
+  }
+
   function disconnect(network) {
     runNetworkAction("disconnect", network || connectedWifiNetwork, function(net) { net.disconnect() })
   }
@@ -862,7 +995,7 @@ Panel {
     runNetworkAction("forget", net ? networkForSsid(net.ssid) : null, function(network) { network.forget() })
   }
 
-  Connections { target: root; function onOpenedChanged() { if (!root.opened) root.detailsOpen = false } }
+  Connections { target: root; function onOpenedChanged() { if (!root.opened) { root.detailsOpen = false; root.closeQr() } } }
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -962,39 +1095,6 @@ Panel {
   }
 
   Timer {
-    id: connectionPhraseTimer
-    interval: 2800
-    running: root.opened && (root.info.type === "ethernet" || (root.info.type === "wifi" && root.canDisconnect))
-    repeat: true
-    onTriggered: connectionPhraseSwap.restart()
-  }
-
-  SequentialAnimation {
-    id: connectionPhraseSwap
-    PropertyAnimation {
-      target: heroMeta; property: "opacity"
-      to: 0.0; duration: 180; easing.type: Easing.OutQuad
-    }
-    ScriptAction {
-      script: root.connectionPhraseIndex = (root.connectionPhraseIndex + 1) % root.connectionPhrases.length
-    }
-    PropertyAnimation {
-      target: heroMeta; property: "opacity"
-      to: 1.0; duration: 260; easing.type: Easing.InQuad
-    }
-  }
-
-  Connections {
-    target: root
-    function onInfoChanged() {
-      if (!(root.info.type === "ethernet" || (root.info.type === "wifi" && root.canDisconnect))) {
-        connectionPhraseSwap.stop()
-        heroMeta.opacity = 1.0
-      }
-    }
-  }
-
-  Timer {
     id: actionTimeout
     // Must outlast NetworkManager's 25s supplicant timeout: a wrong saved
     // PSK fails with WifiAuthTimeout at ~25s, and that failure has to land
@@ -1046,7 +1146,8 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(380))
+    padding: 18
+    contentWidth: panel.fittedContentWidth(340)
     contentHeight: panel.fittedContentHeight(column.implicitHeight)
 
     // Catches all unhandled keys for keyboard navigation. AfterItem priority
@@ -1132,7 +1233,7 @@ Panel {
           else root.activateSelected()
         }
       }
-      onCloseRequested: { if (root.detailsOpen) root.detailsOpen = false; else root.close() }
+      onCloseRequested: { if (root.qrOpen) root.closeQr(); else if (root.detailsOpen) root.detailsOpen = false; else root.close() }
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
         if (t === "r" || t === "R") root.refresh()
@@ -1144,139 +1245,75 @@ Panel {
       anchors.left: parent.left
       anchors.right: parent.right
       anchors.top: parent.top
-      spacing: Style.space(12)
+      spacing: 16
 
-      // ---------- List screen: title + radio switch ----------
-      Item {
-        visible: !root.detailsOpen
+      // ---------- Solid Glass card (Paper Q1 / Q4): header ----------
+      Kit.SgCardHeader {
+        visible: !root.detailsOpen && !root.qrOpen
         width: parent.width
-        height: Style.space(28)
-        Text {
-          anchors.left: parent.left
-          anchors.leftMargin: Style.space(4)
-          anchors.verticalCenter: parent.verticalCenter
-          text: root.info.type === "ethernet" ? "Network" : "Wi-Fi"
-          color: root.bar.foreground
-          font.family: root.bar.fontFamily
-          font.pixelSize: Motion.PanelMotion.tide ? Style.space(20) : Style.font.title + 1
-          font.weight: Motion.PanelMotion.tide ? Font.Light : Font.DemiBold
-        }
-        ToggleSwitch {
+        title: root.info.type === "ethernet" && !root.wifiStationAvailable ? "Network" : "Wi-Fi"
+        meta: root.canToggleWifi ? (Networking.wifiEnabled ? "On" : "Off") : ""
+        Kit.SgSwitch {
           id: listSwitch
           visible: root.canToggleWifi
-          anchors.right: parent.right
-          anchors.verticalCenter: parent.verticalCenter
           checked: Networking.wifiEnabled
-          foreground: root.bar.foreground
+          autoToggle: false
           onToggled: root.toggleNetwork()
-          PanelToolTip { visible: listSwitch.containsMouse; text: root.toggleHint; fontFamily: root.bar.fontFamily }
+          Kit.SgTooltip { visible: listSwitch.hovered; text: root.toggleHint }
         }
       }
 
-      // ---------- List screen: the connected network, click for details ----------
-      Rectangle {
-        id: connectedCard
-        visible: !root.detailsOpen && (!!root.info.iface || root.canDisconnect)
+      // ---------- Details screen: back header ----------
+      Kit.SgCardHeader {
+        visible: root.detailsOpen && !root.qrOpen
         width: parent.width
-        height: Style.space(56)
-        radius: Style.space(12)
-        color: connectedMouse.containsMouse ? Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.12)
-                                            : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.08)
-        Behavior on color { ColorAnimation { duration: 120 } }
+        title: "Connection"
+        meta: root.info.type === "ethernet" ? "Ethernet" : "Wi-Fi"
+        leading: BackButton { onClicked: root.detailsOpen = false }
+      }
 
-        Text {
-          id: connectedGlyph
-          x: Style.space(14)
-          width: Style.space(20)
-          anchors.verticalCenter: parent.verticalCenter
-          horizontalAlignment: Text.AlignHCenter
-          text: root.info.type === "ethernet" ? "󰈀" : root.wifiIconFor(root.connectedNet ? root.connectedNet.signal : 100)
-          color: Commons.Color.accent
-          font.family: Style.font.family
-          font.pixelSize: Style.font.iconLarge
-        }
-        Column {
-          anchors.left: connectedGlyph.right
-          anchors.leftMargin: Style.space(12)
-          anchors.right: connectedChevron.left
-          anchors.rightMargin: Style.space(10)
-          anchors.verticalCenter: parent.verticalCenter
-          spacing: Style.space(2)
-          Text {
-            width: parent.width
-            text: root.info.type === "wifi" ? (root.info.ssid || "Wi-Fi") : root.info.type === "ethernet" ? "Ethernet" : (root.info.iface || "Connected")
-            elide: Text.ElideRight
-            color: root.bar.foreground
-            font.family: root.bar.fontFamily
-            font.pixelSize: Style.font.body + 2
-            font.weight: Font.DemiBold
-          }
-          Row {
-            spacing: Style.space(6)
-            Rectangle {
-              width: Style.space(6); height: width; radius: width / 2
-              anchors.verticalCenter: parent.verticalCenter
-              color: root.internetPingPacketLoss > 0 ? root.bar.urgent : Commons.Color.accent
-            }
-            Text {
-              text: "Connected" + (root.hasTransferStats ? " · ↓" + root.formatRate(root.downloadRate) + "  ↑" + root.formatRate(root.uploadRate) : "")
-              color: Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.65)
-              font.family: root.bar.fontFamily
-              font.pixelSize: Style.font.bodySmall + 1
-            }
-          }
-        }
-        Text {
-          id: connectedChevron
-          anchors.right: parent.right
-          anchors.rightMargin: Style.space(14)
-          anchors.verticalCenter: parent.verticalCenter
-          text: "󰅂"
-          color: Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, connectedMouse.containsMouse ? 0.8 : 0.45)
-          font.family: Style.font.family
-          font.pixelSize: Style.font.body
-        }
-        MouseArea {
-          id: connectedMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
+      Kit.SgSeparator { visible: !root.qrOpen; width: parent.width }
+
+      // ---------- List screen: the connected network ----------
+      Column {
+        visible: !root.detailsOpen && !root.qrOpen && (!!root.info.iface || root.canDisconnect)
+        width: parent.width
+        spacing: 2
+        SectionLabel { text: "Connected" }
+        CardRow {
+          id: connectedRow
+          width: parent.width
+          armed: true
+          label: root.info.type === "wifi" ? (root.info.ssid || "Wi-Fi") : root.info.type === "ethernet" ? "Ethernet" : (root.info.iface || "Connected")
+          tooltip: "Connection details"
           onClicked: root.detailsOpen = true
-        }
-        PanelToolTip { visible: connectedMouse.containsMouse; text: "Connection details"; fontFamily: root.bar.fontFamily }
-      }
-
-      // ---------- Details screen: back ----------
-      Item {
-        visible: root.detailsOpen
-        width: parent.width
-        height: Style.space(26)
-        Row {
-          spacing: Style.space(8)
-          anchors.verticalCenter: parent.verticalCenter
-          Rectangle {
-            width: Style.space(26); height: width; radius: Style.space(8)
-            color: backMouse.containsMouse ? Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.12)
-                                           : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.06)
-            Text { anchors.centerIn: parent; text: "󰅁"; color: root.bar.foreground; font.family: Style.font.family; font.pixelSize: Style.font.body }
-          }
+          wifiLevel: root.connectedNet ? root.connectedNet.signal : 100
+          ethernet: root.info.type === "ethernet"
           Text {
+            visible: text !== ""
             anchors.verticalCenter: parent.verticalCenter
-            text: root.info.type === "ethernet" ? "Network" : "Wi-Fi"
-            color: Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.6)
-            font.family: root.bar.fontFamily
-            font.pixelSize: Style.font.bodySmall + 1
+            text: root.linkRateText
+            textFormat: Text.PlainText
+            color: Kit.SgTheme.faint
+            font.family: Kit.SgTheme.mono
+            font.pixelSize: 11
+          }
+          Kit.SgIcon {
+            visible: !!root.connectedNet && root.requiresCredentials(root.connectedNet.security)
+            anchors.verticalCenter: parent.verticalCenter
+            size: 14
+            path: root.lockPath
+            color: Kit.SgTheme.muted
+          }
+          Kit.SgIcon {
+            anchors.verticalCenter: parent.verticalCenter
+            size: 14
+            stroke: 2.2
+            path: "M5 12.5l4.5 4.5L19 7.5"
+            color: Kit.SgTheme.text
           }
         }
-        MouseArea {
-          id: backMouse
-          width: Style.space(90); height: parent.height
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: root.detailsOpen = false
-        }
       }
-
       // ---------- Hero: network icon · SSID + state · actions ----------
       Item {
         visible: root.detailsOpen
@@ -1288,7 +1325,7 @@ Panel {
           id: heroTile
           width: Style.space(36)
           height: width
-          radius: Style.space(10)
+          radius: Geometry.DesktopShape.control(Style.space(10))
           anchors.left: parent.left
           anchors.verticalCenter: parent.verticalCenter
           color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
@@ -1328,7 +1365,7 @@ Panel {
             hasCursor: root.qrHeaderHasCursor
             Layout.alignment: Qt.AlignVCenter
             onHovered: function(on) { if (on) root.setHeaderCursor(root.qrHeaderIndex) }
-            onClicked: root.summonWifiQr()
+            onClicked: root.openQr()
           }
 
           Button {
@@ -1391,8 +1428,8 @@ Panel {
             text: heroSsid.detail !== "" ? heroSsid.title + " (" + heroSsid.detail + ")" : heroSsid.title
             color: root.bar.foreground
             font.family: root.bar.fontFamily
-            font.pixelSize: Motion.PanelMotion.tide ? Style.space(20) : Style.font.title + 1
-            font.weight: Motion.PanelMotion.tide ? Font.Light : Font.DemiBold
+            font.pixelSize: Motion.SolidGlass.on ? Style.space(17) : Motion.PanelMotion.tide ? Style.space(20) : Style.font.title + 1
+            font.weight: Motion.SolidGlass.on ? Font.Medium : Motion.PanelMotion.tide ? Font.Light : Font.DemiBold
             elide: Text.ElideRight
           }
 
@@ -1402,11 +1439,11 @@ Panel {
             width: parent.width
             text: root.glassSentence((function() {
               if (root.info.type === "wifi") {
-                if (root.canDisconnect) return root.connectionPhrase
+                if (root.canDisconnect) return "Connected"
                 if (root.kind === "disconnected") return "NOT CONNECTED"
                 return ""
               }
-              if (root.info.type === "ethernet") return root.connectionPhrase
+              if (root.info.type === "ethernet") return "Connected"
               if (root.kind === "disconnected") return "NOT CONNECTED"
               return ""
             })())
@@ -1681,7 +1718,7 @@ Panel {
         readonly property int count: (root.canShareWifi ? 1 : 0) + (root.canRunSpeedTest ? 1 : 0) + (root.connectedNet ? 1 : 0)
         readonly property real cell: count > 0 ? (width - spacing * (count - 1)) / count : width
 
-        DetailAction { visible: root.canShareWifi; width: parent.cell; glyph: "󰐲"; label: "Share"; onClicked: root.summonWifiQr() }
+        DetailAction { visible: root.canShareWifi; width: parent.cell; glyph: "󰐲"; label: "Share"; onClicked: root.openQr() }
         DetailAction { visible: root.canRunSpeedTest; width: parent.cell; glyph: "󰓅"; label: "Speed test"; onClicked: root.summonSpeedTest() }
         DetailAction {
           id: forgetAction
@@ -1700,118 +1737,206 @@ Panel {
         }
       }
 
-      // Wi-Fi networks (only if a Wi-Fi station is available).
-      Motion.GlassSeparator {
-        visible: false
-        foreground: root.bar.foreground
-      }
-
-      Motion.GlassSection {
-        visible: root.wifiStationAvailable && root.scanning && !root.detailsOpen
-        text: "SCANNING WI-FI…"
-        foreground: root.bar.foreground
-        fontFamily: root.bar.fontFamily
-      }
-
-      // Scrollable network list — cap the height so a busy neighbourhood
-      // doesn't push the popup off-screen. ListView (vs Repeater+Column)
-      // gives us positionViewAtIndex for free, which is what keeps the
-      // keyboard-selected row scrolled into view as j/k walk past the
-      // visible window.
-      ListView {
-        id: networkList
-        visible: root.wifiStationAvailable && !root.detailsOpen
+      // ---------- List screen: other networks ----------
+      Column {
+        visible: root.wifiStationAvailable && !root.detailsOpen && !root.qrOpen && Networking.wifiEnabled
         width: parent.width
-        height: Math.min(contentHeight, Style.space(240))
-        spacing: Style.space(4)
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        interactive: contentHeight > height
+        spacing: 2
+        SectionLabel { text: root.scanning && root.wifiNetworks.length === 0 ? "Scanning…" : "Other networks" }
 
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        // Scrollable network list, capped so a busy neighbourhood doesn't push
+        // the card off-screen. ListView keeps the keyboard row in view.
+        ListView {
+          id: networkList
+          width: parent.width
+          height: Math.min(contentHeight, 36 * 6)
+          spacing: 0
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          interactive: contentHeight > height
+          ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-        model: root.wifiStationAvailable ? root.wifiNetworks : []
-        currentIndex: root.selectedIndex
-        onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+          model: root.wifiStationAvailable ? root.wifiNetworks : []
+          currentIndex: root.selectedIndex
+          onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
 
-        // Wrapper takes the required props from ListView's delegate context
-        // (which doesn't bind into nested `component` declarations like
-        // NetworkRow) and passes them down explicitly.
-        delegate: Item {
-          required property var modelData
-          required property int index
-          readonly property string sectionTitle: root.listTitle(index)
-          width: ListView.view.width
-          // The connected network has its own card above the list.
-          visible: !modelData.connected
-          height: visible ? delegateColumn.implicitHeight : 0
-
-          Column {
-            id: delegateColumn
-            width: parent.width
-            spacing: Style.space(4)
-
-            Motion.GlassSection {
-              visible: sectionTitle !== ""
-              text: sectionTitle
-              foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
-              height: visible ? implicitHeight : 0
-            }
-
+          // Wrapper passes ListView's delegate context down explicitly.
+          delegate: Item {
+            required property var modelData
+            required property int index
+            width: ListView.view.width
+            // The connected network has its own row above.
+            visible: !modelData.connected
+            height: visible ? row.implicitHeight + 2 : 0
             NetworkRow {
               id: row
               width: parent.width
               net: modelData
-              index: parent.parent.index
+              index: parent.index
             }
           }
         }
       }
 
-      // Glass surfaces: join a network that isn't listed (hidden SSIDs too).
-      Rectangle {
-        visible: root.wifiStationAvailable && !root.detailsOpen
+      Kit.SgSeparator { visible: root.wifiStationAvailable && !root.detailsOpen && !root.qrOpen; width: parent.width }
+
+      // ---------- List screen: footer ----------
+      Column {
+        visible: root.wifiStationAvailable && !root.detailsOpen && !root.qrOpen
         width: parent.width
-        height: Style.space(34)
-        radius: Style.space(10)
-        color: otherMouse.containsMouse ? Util.alpha(root.bar.foreground, 0.07) : "transparent"
-
-        Text {
-          id: otherPlus
-          anchors.left: parent.left
-          anchors.leftMargin: Style.space(12)
-          anchors.verticalCenter: parent.verticalCenter
-          width: Style.space(18)
-          horizontalAlignment: Text.AlignHCenter
-          text: "+"
-          color: root.bar.foreground
-          opacity: 0.55
-          font.family: root.bar.fontFamily
-          font.pixelSize: Style.font.title
-        }
-
-        Text {
-          anchors.left: otherPlus.right
-          anchors.leftMargin: Style.space(10)
-          anchors.verticalCenter: parent.verticalCenter
-          text: "Other network…"
-          color: root.bar.foreground
-          opacity: otherMouse.containsMouse ? 0.9 : 0.6
-          font.family: root.bar.fontFamily
-          font.pixelSize: Style.font.body
-          font.weight: Font.Medium
-        }
-
-        MouseArea {
-          id: otherMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
+        spacing: 2
+        CardRow {
+          width: parent.width
+          iconPath: "M12 5v14M5 12h14"
+          label: "Other network…"
           onClicked: {
             root.close()
             Quickshell.execDetached(["omarchy-launch-floating-terminal-with-presentation", "denon-wifi-other"])
           }
+        }
+        CardRow {
+          visible: root.canShareWifi
+          width: parent.width
+          iconPath: root.qrPath
+          label: "Share with QR"
+          chevron: true
+          onClicked: root.openQr()
+        }
+      }
+
+      // ---------- Share with QR (Paper Q1 "Wi-Fi · Share with QR") ----------
+      Kit.SgCardHeader {
+        visible: root.qrOpen
+        width: parent.width
+        title: "Share Wi-Fi"
+        meta: root.qrSecurityLabel
+        leading: BackButton { onClicked: root.closeQr() }
+      }
+      Kit.SgSeparator { visible: root.qrOpen; width: parent.width }
+      Column {
+        visible: root.qrOpen
+        width: parent.width
+        topPadding: 8
+        bottomPadding: 4
+        spacing: 14
+        // The code itself: dark modules on a light tile in both modes, so it
+        // scans. Every module is an integer-sized rectangle (crisp, no files).
+        Rectangle {
+          id: qrTile
+          anchors.horizontalCenter: parent.horizontalCenter
+          readonly property int moduleSize: root.qrSize > 0 ? Math.max(3, Math.floor(150 / root.qrSize)) : 0
+          width: (root.qrSize > 0 ? root.qrSize * moduleSize : 150) + 30
+          height: width
+          radius: Kit.SgTheme.radiusPane
+          color: Kit.SgTheme.light ? "#ffffff" : "#ebebeb"
+          border.width: Kit.SgTheme.light ? 1 : 0
+          border.color: Kit.SgTheme.tileBorder
+          Grid {
+            visible: root.qrSize > 0
+            anchors.centerIn: parent
+            columns: Math.max(1, root.qrSize)
+            LayoutMirroring.enabled: false
+            Repeater {
+              model: root.qrOpen ? root.qrSize * root.qrSize : 0
+              Rectangle {
+                required property int index
+                width: qrTile.moduleSize
+                height: qrTile.moduleSize
+                color: root.qrRows[Math.floor(index / root.qrSize)].charAt(index % root.qrSize) === "1" ? "#121212" : "transparent"
+              }
+            }
+          }
+          Text {
+            visible: root.qrSize === 0
+            anchors.centerIn: parent
+            width: parent.width - 30
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            text: root.qrLoading ? "Making the code…" : (root.qrError || "No code")
+            textFormat: Text.PlainText
+            color: "#5b5b5b"
+            font.family: Kit.SgTheme.font
+            font.pixelSize: 12
+          }
+        }
+        Column {
+          width: parent.width
+          spacing: 2
+          Text {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: root.qrSsid || root.info.ssid || "Wi-Fi"
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: Kit.SgTheme.text
+            font.family: Kit.SgTheme.font
+            font.pixelSize: 15
+            font.weight: Font.Medium
+          }
+          Text {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: "Scan with a phone camera to join"
+            textFormat: Text.PlainText
+            color: Kit.SgTheme.muted
+            font.family: Kit.SgTheme.font
+            font.pixelSize: 13
+          }
+        }
+      }
+      Kit.SgSeparator { visible: root.qrOpen && root.qrSecured; width: parent.width }
+      Row {
+        visible: root.qrOpen && root.qrSecured
+        width: parent.width
+        spacing: 8
+        // The password only enters shell memory when revealed; Copy pipes it
+        // straight to the clipboard without passing through the shell.
+        Rectangle {
+          width: parent.width - copyBtn.width - parent.spacing
+          height: 34
+          radius: Kit.SgTheme.radius
+          color: Kit.SgTheme.field
+          border.width: 1
+          border.color: Kit.SgTheme.fieldBorder
+          Text {
+            x: 10
+            width: parent.width - x - eye.width - 18
+            anchors.verticalCenter: parent.verticalCenter
+            text: root.qrPasswordVisible ? root.qrPassword : (root.qrPasswordError !== "" ? root.qrPasswordError : "••••••••••")
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: root.qrPasswordError !== "" && !root.qrPasswordVisible ? Kit.SgTheme.faint : Kit.SgTheme.textSoft
+            font.family: Kit.SgTheme.mono
+            font.pixelSize: root.qrPasswordVisible || root.qrPasswordError !== "" ? 13 : 16
+            font.letterSpacing: root.qrPasswordVisible ? 0 : 0.64
+          }
+          Item {
+            id: eye
+            width: 26
+            height: 26
+            anchors.right: parent.right
+            anchors.rightMargin: 4
+            anchors.verticalCenter: parent.verticalCenter
+            Kit.SgIcon {
+              anchors.centerIn: parent
+              size: 14
+              name: root.qrPasswordVisible ? "eyeOff" : "eye"
+              color: eyeMouse.containsMouse ? Kit.SgTheme.text : Kit.SgTheme.faint
+            }
+            MouseArea {
+              id: eyeMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.toggleQrPassword()
+            }
+            Kit.SgTooltip { visible: eyeMouse.containsMouse; text: root.qrPasswordVisible ? "Hide password" : "Show password" }
+          }
+        }
+        Kit.SgButton {
+          id: copyBtn
+          text: root.qrCopied ? "Copied" : "Copy password"
+          onClicked: root.copyQrPassword()
         }
       }
     }
@@ -1825,7 +1950,7 @@ Panel {
     property bool danger: false
     signal clicked()
     height: Style.space(34)
-    radius: Style.space(10)
+    radius: Geometry.DesktopShape.control(Style.space(10))
     color: danger ? Qt.rgba(root.bar.urgent.r, root.bar.urgent.g, root.bar.urgent.b, daMouse.containsMouse ? 0.2 : 0.12)
                   : Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, daMouse.containsMouse ? 0.1 : 0.06)
     Row {
@@ -1904,7 +2029,10 @@ Panel {
   // expands inline to a passphrase prompt when the user picks a network that
   // requires credentials we do not have. Clicking a connected row
   // disconnects.
-  component NetworkRow: CursorSurface {
+  // A Wi-Fi network row (Paper Q1): 34 tall, radius 11, signal glyph, name,
+  // status, lock; hovering a saved network shows Forget at the right. A
+  // protected network you have not joined opens a password field under it.
+  component NetworkRow: Item {
     id: row
     required property var net
     required property int index
@@ -1917,24 +2045,20 @@ Panel {
       : false
     readonly property bool canForget: root.canForgetNetwork(net)
     readonly property bool isSelected: root.focusSection === "wifi" && root.selectedIndex === index
+    readonly property bool hasCursor: root.cursorActive && isSelected && !root.wifiActionFocused
     readonly property bool forgetFocused: isSelected && root.wifiActionFocused && canForget
-    readonly property bool forgetVisible: canForget && (!requiresCredentials || forgetFocused || rightMouse.containsMouse)
-
-    hasCursor: root.cursorActive && isSelected && !root.wifiActionFocused
-    current: isConnected
-    foreground: root.bar.foreground
-    fill: root.hoverFill
-    currentFill: root.selectedFill
+    readonly property bool forgetVisible: canForget && (forgetFocused || rowMouse.containsMouse || rightMouse.containsMouse)
     // Gate on the matching *Kind/*Reason being non-empty so a hidden-SSID
     // row (ssid == "") doesn't match the "" defaults of actionSsid etc.
     readonly property bool isBusy: root.actionKind !== "" && root.actionSsid === (net ? net.ssid : "")
     readonly property bool isFailed: root.failureReason !== "" && root.failureSsid === (net ? net.ssid : "")
     readonly property bool isPasswordOpen: root.passwordSsid !== "" && root.passwordSsid === (net ? net.ssid : "")
+    readonly property bool lifted: rowMouse.containsMouse || hasCursor || isPasswordOpen
 
     function submitCredentials() {
       if (!net || root.busy || root.passwordText.length === 0) return
       if (!isEnterprise) return root.connectWithPassphrase(net.ssid, root.passwordText)
-      root.openEnterpriseSetup()
+      if (root.identityText.length > 0) root.connectEnterprise(net.ssid, root.identityText, root.passwordText)
     }
 
     Connections {
@@ -1960,164 +2084,114 @@ Panel {
 
     readonly property string statusText: {
       if (!net) return ""
-      if (isPasswordOpen) return ""
-      if (isBusy && root.actionKind === "connect") return "Connecting…"
-      if (isBusy && root.actionKind === "disconnect") return "Disconnecting…"
+      if (isBusy && root.actionKind === "connect") return "Joining…"
+      if (isBusy && root.actionKind === "disconnect") return "Leaving…"
       if (isBusy && root.actionKind === "forget") return "Forgetting…"
       if (isFailed) return root.failureReason || "Failed"
-      if (isConnected) return "Connected"
+      if (isKnown) return "Saved"
       return ""
     }
 
-    readonly property color statusColor: {
-      if (isFailed) return root.bar.urgent
-      if (isBusy) return root.bar.foreground
-      if (isConnected) return root.bar.foreground
-      return Qt.darker(root.bar.foreground, 1.5)
-    }
+    implicitHeight: 34 + (isPasswordOpen ? passwordPanel.height + 6 : 0)
 
-    implicitHeight: rowBody.implicitHeight + (isPasswordOpen ? passwordPanel.implicitHeight + Style.spacing.md : 0)
+    Rectangle {
+      width: parent.width
+      height: 34
+      radius: Kit.SgTheme.radius
+      color: row.lifted ? Kit.SgTheme.ghostHover : "transparent"
+      border.width: row.hasCursor ? 1 : 0
+      border.color: Kit.SgTheme.focus
+    }
 
     MouseArea {
       id: rowMouse
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.top: parent.top
-      height: rowBody.implicitHeight
+      width: parent.width
+      height: 34
       hoverEnabled: true
       acceptedButtons: Qt.LeftButton
       cursorShape: Qt.PointingHandCursor
       enabled: !root.busy
-
-      // Move the cursor here when the mouse enters; mouse leaving doesn't
-      // clear it (so the cursor stays where the mouse last was and
-      // subsequent j/k pick up from this row).
-      onContainsMouseChanged: if (containsMouse) { root.cursorActive = true; root.focusSection = "wifi"; root.selectedIndex = row.index; root.wifiActionFocused = false }
-
+      // Move the cursor here when the mouse enters; leaving keeps it, so j/k
+      // pick up from this row.
+      onContainsMouseChanged: if (containsMouse) { root.focusSection = "wifi"; root.selectedIndex = row.index; root.wifiActionFocused = false }
       onClicked: {
         if (!row.net) return
-        // Resync cursor in case keyboard nav moved it away while the mouse
-        // stayed parked on this row — the click target is unambiguously here.
-        root.cursorActive = true
         root.focusSection = "wifi"
         root.selectedIndex = row.index
         root.wifiActionFocused = false
-        if (row.isConnected) {
-          root.disconnectRow(row.net.ssid)
-          return
-        }
-        if (row.requiresCredentials && !row.isKnown) {
-          root.openPasswordPrompt(row.net.ssid)
-          return
-        }
+        if (row.isConnected) { root.disconnectRow(row.net.ssid); return }
+        if (row.requiresCredentials && !row.isKnown) { root.openPasswordPrompt(row.net.ssid); return }
         root.connectDirectly(row.net.ssid)
       }
     }
 
-    Item {
-      id: rowBody
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.top: parent.top
-      anchors.leftMargin: Style.space(10)
-      anchors.rightMargin: Style.space(10)
-      implicitHeight: Math.max(networkIcon.implicitHeight, networkInfo.implicitHeight, rightAction.implicitHeight) + Style.spacing.rowPaddingX
-
+    Row {
+      x: 9
+      width: parent.width - 18
+      height: 34
+      spacing: 10
+      WifiGlyph {
+        anchors.verticalCenter: parent.verticalCenter
+        level: row.net ? row.net.signal : 0
+        lit: row.lifted ? Kit.SgTheme.text : Kit.SgTheme.muted
+      }
       Text {
-        id: networkIcon
+        anchors.verticalCenter: parent.verticalCenter
+        width: parent.width - 16 - 10 - tail.width - 10
+        text: row.net ? (row.net.ssid || "Hidden network") : ""
         textFormat: Text.PlainText
-        text: row.net ? root.wifiIconFor(row.net.signal) : ""
-        color: row.statusColor
-        font.family: root.bar.fontFamily
-        font.pixelSize: Style.font.title
-        anchors.left: parent.left
-        anchors.verticalCenter: parent.verticalCenter
+        elide: Text.ElideRight
+        color: row.lifted ? Kit.SgTheme.text : Kit.SgTheme.textSoft
+        font.family: Kit.SgTheme.font
+        font.pixelSize: 13
+        font.weight: Font.Medium
       }
-
-      // The right edge shows a lock for networks that require credentials and
-      // reveals Forget on hover. Known passwordless networks show Forget
-      // directly rather than reserving an invisible or misleading target.
-      Item {
-        id: rightAction
-        visible: row.requiresCredentials || row.canForget
-        width: Style.space(22)
-        implicitHeight: lockIndicator.implicitHeight
-        anchors.right: parent.right
+      Row {
+        id: tail
         anchors.verticalCenter: parent.verticalCenter
-
+        spacing: 10
         Text {
-          id: lockIndicator
-          textFormat: Text.PlainText
-          visible: row.requiresCredentials || row.forgetVisible
-          width: parent.width
+          visible: text !== "" && !row.forgetVisible
           anchors.verticalCenter: parent.verticalCenter
-          horizontalAlignment: Text.AlignHCenter
-          text: row.forgetVisible ? "󰅙" : "󰌾"
-          color: row.forgetVisible ? root.bar.urgent : Qt.darker(root.bar.foreground, 1.4)
-          font.family: root.bar.fontFamily
-          font.pixelSize: Style.font.subtitle
-        }
-
-        BorderSurface {
-          anchors.fill: parent
-          visible: row.forgetFocused
-          color: Style.hoverFillFor(root.bar.urgent, root.bar.urgent)
-          borderSpec: Border.controlSpec("hover-cursor", root.bar.urgent, root.bar.urgent)
-          radius: Style.cornerRadius
-          z: -1
-        }
-
-        MouseArea {
-          id: rightMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          acceptedButtons: Qt.LeftButton
-          enabled: row.canForget && !root.busy
-          cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-          onContainsMouseChanged: if (containsMouse) { root.cursorActive = true; root.focusSection = "wifi"; root.selectedIndex = row.index; root.wifiActionFocused = true }
-          onClicked: if (row.net) root.forget(row.net)
-        }
-
-        PanelToolTip {
-          visible: rightMouse.containsMouse || row.forgetFocused
-          text: "Forget network"
-          fontFamily: root.bar.fontFamily
-        }
-      }
-
-      Column {
-        id: networkInfo
-        spacing: Style.space(1)
-        anchors.left: networkIcon.right
-        anchors.leftMargin: Style.space(10)
-        anchors.right: rightAction.visible ? rightAction.left : parent.right
-        anchors.rightMargin: rightAction.visible ? Style.space(8) : 0
-        anchors.verticalCenter: parent.verticalCenter
-
-        Text {
-          textFormat: Text.PlainText
-          text: row.net ? (row.net.ssid || "Hidden") : ""
-          color: root.bar.foreground
-          font.family: root.bar.fontFamily
-          font.pixelSize: Style.font.body
-          elide: Text.ElideRight
-          width: parent.width
-        }
-        Text {
-          textFormat: Text.PlainText
-          // Signal strength is conveyed by the wifi-bars icon and the
-          // right-edge glyph/buttons carry protection or forget affordances,
-          // so the second line only carries action status (Connecting…,
-          // Connected, Failed, etc.). Collapses to zero height when empty
-          // so rows without status keep a tight one-line look.
           text: row.statusText
-          visible: row.statusText !== ""
-          height: visible ? implicitHeight : 0
-          color: row.statusColor
-          font.family: root.bar.fontFamily
-          font.pixelSize: Style.font.caption
-          elide: Text.ElideRight
-          width: parent.width
+          textFormat: Text.PlainText
+          color: row.isFailed ? Kit.SgTheme.danger : Kit.SgTheme.faint
+          font.family: Kit.SgTheme.font
+          font.pixelSize: 12
+        }
+        Item {
+          width: 14
+          height: 14
+          anchors.verticalCenter: parent.verticalCenter
+          Kit.SgIcon {
+            visible: row.requiresCredentials
+            size: 14
+            path: root.lockPath
+            color: Kit.SgTheme.faint
+          }
+        }
+        // The right slot: Forget (saved networks, on hover), else empty.
+        Item {
+          width: 14
+          height: 14
+          anchors.verticalCenter: parent.verticalCenter
+          Kit.SgIcon {
+            visible: row.forgetVisible
+            size: 14
+            name: "close"
+            color: rightMouse.containsMouse || row.forgetFocused ? Kit.SgTheme.danger : Kit.SgTheme.faint
+          }
+          MouseArea {
+            id: rightMouse
+            anchors.fill: parent
+            anchors.margins: -6
+            hoverEnabled: true
+            enabled: row.canForget && !root.busy
+            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onContainsMouseChanged: if (containsMouse) { root.focusSection = "wifi"; root.selectedIndex = row.index; root.wifiActionFocused = true }
+            onClicked: if (row.net) root.forget(row.net)
+          }
+          Kit.SgTooltip { visible: rightMouse.containsMouse; text: "Forget network" }
         }
       }
     }
@@ -2129,118 +2203,201 @@ Panel {
       onTriggered: {
         root.failureSsid = ""
         root.failureReason = ""
-        pwField.forceActiveFocus()
+        pwField.focusField()
       }
     }
 
-    // Inline passphrase prompt — shown when we hit a protected network we
-    // don't have saved credentials for, or when a connect fails because the
-    // saved passphrase is wrong. Submitting (Enter or the check button) fires
-    // connect; Esc cancels back to the row.
-    Item {
+    // Inline passphrase prompt: Enter or Join connects, Esc cancels.
+    Column {
       id: passwordPanel
       visible: row.isPasswordOpen
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.top: rowMouse.bottom
-      anchors.leftMargin: Style.space(10)
-      anchors.rightMargin: Style.space(10)
-      anchors.topMargin: Style.space(4)
-      implicitHeight: (idField.visible ? idField.implicitHeight + Style.space(4) : 0) + pwField.implicitHeight + Style.spacing.rowGap
-      height: implicitHeight
-
-      TextField {
+      y: 40
+      x: 9
+      width: parent.width - 9
+      spacing: 6
+      Kit.SgTextField {
         id: idField
         visible: row.isEnterprise && !row.isBusy && !row.isFailed
-        anchors.left: parent.left
-        anchors.right: connectPwBtn.left
-        anchors.top: parent.top
-        anchors.rightMargin: Style.space(6)
+        width: parent.width
+        small: true
         placeholderText: "Identity (user@domain)"
-        font.family: Style.font.family
-        font.pixelSize: Style.font.body
-        foreground: root.bar.foreground
-        horizontalPadding: Style.spacing.controlGap
-        verticalPadding: Style.spacing.controlPaddingY
-        enabled: !row.isBusy
         text: row.isPasswordOpen ? root.identityText : ""
-
-        onAccepted: pwField.forceActiveFocus()
-        onTextChanged: if (row.isPasswordOpen && text !== root.identityText) root.identityText = text
+        onAccepted: pwField.focusField()
+        onTextEdited: if (row.isPasswordOpen && text !== root.identityText) root.identityText = text
         Keys.onEscapePressed: root.cancelPasswordPrompt()
-
-        onVisibleChanged: if (visible) Qt.callLater(forceActiveFocus)
-        Component.onCompleted: if (visible) Qt.callLater(forceActiveFocus)
+        onVisibleChanged: if (visible) Qt.callLater(focusField)
+        Component.onCompleted: if (visible) Qt.callLater(focusField)
       }
-
-      TextField {
-        id: pwField
+      Row {
+        width: parent.width
+        spacing: 8
         visible: !row.isBusy && !row.isFailed
-        anchors.left: parent.left
-        anchors.right: connectPwBtn.left
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: Style.spacing.rowGap / 2
-        anchors.rightMargin: Style.space(6)
-        password: true
-        placeholderText: "Passphrase"
-        font.family: Style.font.family
-        font.pixelSize: Style.font.body
-        foreground: root.bar.foreground
-        horizontalPadding: Style.spacing.controlGap
-        verticalPadding: Style.spacing.controlPaddingY
-        enabled: !row.isBusy
-        text: row.isPasswordOpen ? root.passwordText : ""
-
-        onAccepted: row.submitCredentials()
-        onTextChanged: if (row.isPasswordOpen && text !== root.passwordText) root.passwordText = text
-        Keys.onEscapePressed: root.cancelPasswordPrompt()
-
-        onVisibleChanged: if (visible && !row.isEnterprise) Qt.callLater(forceActiveFocus)
-        Component.onCompleted: if (visible && !row.isEnterprise) Qt.callLater(forceActiveFocus)
-      }
-
-      BorderSurface {
-        id: statusMsgWrapper
-        visible: row.isBusy || row.isFailed
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
-        height: Style.spacing.controlHeight
-        color: Style.normalFillFor(root.bar.foreground)
-        borderSpec: Border.controlSpec("normal", root.bar.foreground, Commons.Color.accent)
-        radius: Style.cornerRadius
-
-        Text {
-          textFormat: Text.PlainText
-          anchors.fill: parent
-          horizontalAlignment: Text.AlignHCenter
-          verticalAlignment: Text.AlignVCenter
-          text: row.isFailed ? "Wrong password" : "Connecting..."
-          color: row.isFailed ? root.bar.urgent : root.bar.foreground
-          font.family: root.bar.fontFamily
-          font.pixelSize: Style.font.bodySmall
+        Kit.SgTextField {
+          id: pwField
+          width: parent.width - joinBtn.width - parent.spacing
+          small: true
+          echoMode: TextInput.Password
+          placeholderText: "Password"
+          text: row.isPasswordOpen ? root.passwordText : ""
+          onAccepted: row.submitCredentials()
+          onTextEdited: if (row.isPasswordOpen && text !== root.passwordText) root.passwordText = text
+          Keys.onEscapePressed: root.cancelPasswordPrompt()
+          onVisibleChanged: if (visible && !row.isEnterprise) Qt.callLater(focusField)
+          Component.onCompleted: if (visible && !row.isEnterprise) Qt.callLater(focusField)
+        }
+        Kit.SgButton {
+          id: joinBtn
+          kind: "primary"
+          small: true
+          text: "Join"
+          enabled: !!row.net && pwField.text.length > 0 && (!row.isEnterprise || idField.text.length > 0)
+          onClicked: row.submitCredentials()
         }
       }
-
-      // 22×22 right-anchored to line up with lockIndicator above. Esc closes
-      // the prompt (handled by pwField.Keys.onEscapePressed)
-      // so there's no separate cancel button.
-      PanelActionButton {
-        id: connectPwBtn
-        visible: !row.isBusy && !row.isFailed
-        anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
-        enabled: row.net && pwField.text.length > 0 && (!row.isEnterprise || idField.text.length > 0)
-        iconText: "󰄬"
-        tooltipText: "Connect"
-        foreground: root.bar.foreground
-        fontFamily: root.bar.fontFamily
-        onClicked: row.submitCredentials()
+      Text {
+        visible: row.isBusy || row.isFailed
+        height: 30
+        verticalAlignment: Text.AlignVCenter
+        text: row.isFailed ? "Wrong password" : "Joining…"
+        textFormat: Text.PlainText
+        color: row.isFailed ? Kit.SgTheme.danger : Kit.SgTheme.muted
+        font.family: Kit.SgTheme.font
+        font.pixelSize: 12
       }
     }
   }
 
+  // Wi-Fi signal glyph (Paper Q1): three arcs and a dot; arcs above the
+  // signal level are drawn faint.
+  component WifiGlyph: Item {
+    property int level: 100
+    property color lit: Kit.SgTheme.muted
+    readonly property int bars: level >= 67 ? 3 : level >= 34 ? 2 : 1
+    readonly property color dim: Kit.SgTheme.light ? Qt.rgba(0.16, 0.18, 0.22, 0.22) : "#555555"
+    width: 16
+    height: 16
+    Kit.SgIcon { anchors.fill: parent; size: 16; path: "M2.5 9a14 14 0 0 1 19 0"; color: parent.bars >= 3 ? parent.lit : parent.dim }
+    Kit.SgIcon { anchors.fill: parent; size: 16; path: "M5.8 12.6a9.5 9.5 0 0 1 12.4 0"; color: parent.bars >= 2 ? parent.lit : parent.dim }
+    Kit.SgIcon { anchors.fill: parent; size: 16; path: "M9 16.2a5 5 0 0 1 6 0M11.2,19.5a0.8,0.8 0 1 0 1.6,0a0.8,0.8 0 1 0 -1.6,0"; color: parent.lit }
+  }
 
+  // A 34px card row (Paper Q1 footer and connected row): icon, label,
+  // trailing children, optional chevron. `armed` is the one chosen state.
+  component CardRow: Item {
+    id: cr
+    property string iconName: ""
+    property string iconPath: ""
+    property int wifiLevel: -1           // >= 0 draws the Wi-Fi signal glyph
+    property bool ethernet: false
+    property string label: ""
+    property bool armed: false
+    property bool chevron: false
+    property string tooltip: ""
+    default property alias trailing: crTail.data
+    signal clicked()
+    readonly property bool hot: crMouse.containsMouse
+    height: 34
+    Rectangle {
+      anchors.fill: parent
+      radius: Kit.SgTheme.radius
+      color: cr.armed ? (cr.hot ? Kit.SgTheme.ctlHoverFill : Kit.SgTheme.ctlFill) : cr.hot ? Kit.SgTheme.ghostHover : "transparent"
+      border.width: cr.armed ? 1 : 0
+      border.color: cr.hot ? Kit.SgTheme.ctlHoverBorder : Kit.SgTheme.ctlBorder
+      Kit.SolidEdge { force: true; shown: cr.armed; edgeColor: "transparent"; rimColor: Kit.SgTheme.ctlTop }
+    }
+    Row {
+      x: cr.armed ? 8 : 9
+      width: parent.width - 2 * x
+      height: parent.height
+      spacing: 10
+      Item {
+        id: crIcon
+        width: 16
+        height: 16
+        anchors.verticalCenter: parent.verticalCenter
+        WifiGlyph {
+          visible: cr.wifiLevel >= 0 && !cr.ethernet
+          level: Math.max(0, cr.wifiLevel)
+          lit: cr.armed || cr.hot ? Kit.SgTheme.text : Kit.SgTheme.muted
+        }
+        Kit.SgIcon {
+          visible: cr.wifiLevel < 0 || cr.ethernet
+          size: 16
+          name: cr.ethernet ? "" : cr.iconName
+          path: cr.ethernet ? "M5 4h14v11H5zM8 15v5h8v-5M9 8v3M12 8v3M15 8v3" : cr.iconPath
+          color: cr.armed || cr.hot ? Kit.SgTheme.text : Kit.SgTheme.muted
+        }
+      }
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        width: parent.width - 16 - 10 - (crTail.width > 0 ? crTail.width + 10 : 0) - (cr.chevron ? 24 : 0)
+        text: cr.label
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        color: cr.armed || cr.hot ? Kit.SgTheme.text : Kit.SgTheme.textSoft
+        font.family: Kit.SgTheme.font
+        font.pixelSize: 13
+        font.weight: Font.Medium
+      }
+      Row {
+        id: crTail
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: 10
+      }
+      Kit.SgIcon {
+        visible: cr.chevron
+        anchors.verticalCenter: parent.verticalCenter
+        size: 14
+        name: "chevron"
+        color: Kit.SgTheme.faint
+      }
+    }
+    MouseArea {
+      id: crMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: cr.clicked()
+    }
+    Kit.SgTooltip { visible: cr.tooltip !== "" && crMouse.containsMouse; text: cr.tooltip }
+  }
+
+  // A section label over a list (Paper Q1): 12 medium, 8 in, 6 below.
+  component SectionLabel: Item {
+    property alias text: sl.text
+    width: parent ? parent.width : 0
+    height: 22
+    Text {
+      id: sl
+      x: 8
+      textFormat: Text.PlainText
+      color: Kit.SgTheme.faint
+      font.family: Kit.SgTheme.font
+      font.pixelSize: 12
+      font.weight: Font.Medium
+    }
+  }
+
+  // The back chevron in a sub-view header (Paper Q1 "Share Wi-Fi").
+  component BackButton: Item {
+    signal clicked()
+    width: 16
+    height: 22
+    Kit.SgIcon {
+      anchors.verticalCenter: parent.verticalCenter
+      size: 16
+      name: "chevronLeft"
+      color: backMouse.containsMouse ? Kit.SgTheme.text : Kit.SgTheme.muted
+    }
+    MouseArea {
+      id: backMouse
+      anchors.fill: parent
+      anchors.margins: -6
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: parent.clicked()
+    }
+  }
   component DetailValue: InfoValue {
     property bool copyable: false
     property string tooltipText: "Copy to clipboard"

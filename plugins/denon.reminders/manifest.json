@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "denon.reminders",
+  "name": "Reminders",
+  "version": "1.0.0",
+  "author": "denon",
+  "description": "Create and review reminders with Omarchy.",
+  "kinds": [
+    "overlay"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "overlay": "ReminderFlow.qml"
+  },
+  "omarchy": {
+    "clonedFrom": "omarchy.reminders"
+  }
+}

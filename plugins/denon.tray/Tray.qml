@@ -359,8 +359,12 @@ BarWidget {
           Component.onDestruction: Motion.PanelMotion.unregisterHoverTarget(expandIcon)
           width: implicitWidth
           height: implicitHeight
-          x: root.drawerExtent - root.revealExtent
+          // Pebble Shell: as on the side rail, the arrow stays put next to
+          // the pinned icons and flips; the hidden icons slide out of it.
+          x: Motion.PanelMotion.tide ? root.drawerExtent : root.drawerExtent - root.revealExtent
+          z: 2
           text: "\uf053"
+          textRotation: Motion.PanelMotion.tide ? 180 * root.revealProgress : 0
           onPressed: function(button) {
             if (button === Qt.RightButton) root.managePopupOpen = !root.managePopupOpen
           }
@@ -368,7 +372,7 @@ BarWidget {
 
         Item {
           id: trayClip
-          x: expandIcon.width
+          x: Motion.PanelMotion.tide ? 0 : expandIcon.width
           anchors.verticalCenter: parent.verticalCenter
           width: root.drawerExtent
           height: root.barSize
@@ -380,6 +384,7 @@ BarWidget {
             anchors.verticalCenter: parent.verticalCenter
             spacing: root.trayItemGap
             layer.enabled: true
+            visible: !Motion.PanelMotion.tide || root.revealProgress > 0.02
 
             Repeater {
               model: root.drawerItems
@@ -899,8 +904,8 @@ BarWidget {
           text: "Snip"
           color: root.foreground
           font.family: root.fontFamily
-          font.pixelSize: Style.space(22)
-          font.weight: Font.Light
+          font.pixelSize: Motion.SolidGlass.on ? Style.space(17) : Style.space(22)
+          font.weight: Motion.SolidGlass.on ? Font.Medium : Font.Light
         }
         Row {
           anchors.right: parent.right

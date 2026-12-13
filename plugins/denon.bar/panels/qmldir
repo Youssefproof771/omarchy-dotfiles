@@ -6,3 +6,51 @@ GlassSection 1.0 GlassSection.qml
 GlassSeparator 1.0 GlassSeparator.qml
 GlassTile 1.0 GlassTile.qml
 GlassTrack 1.0 GlassTrack.qml
+RailBody 1.0 RailBody.qml
+RailSurface 1.0 RailSurface.qml
+
+singleton DesktopShape 1.0 DesktopShape.qml
+singleton SolidGlass 1.0 SolidGlass.qml
+SolidEdge 1.0 SolidEdge.qml
+
+# Shared Pebble controls
+singleton SgTheme 1.0 SgTheme.qml
+SgIcon 1.0 SgIcon.qml
+SgFocusRing 1.0 SgFocusRing.qml
+SgButton 1.0 SgButton.qml
+SgSwitch 1.0 SgSwitch.qml
+SgCheckbox 1.0 SgCheckbox.qml
+SgRadio 1.0 SgRadio.qml
+SgSegmented 1.0 SgSegmented.qml
+SgSlider 1.0 SgSlider.qml
+SgMeter 1.0 SgMeter.qml
+SgTextField 1.0 SgTextField.qml
+SgSearchField 1.0 SgSearchField.qml
+SgBadge 1.0 SgBadge.qml
+SgDropdown 1.0 SgDropdown.qml
+SgOverlaySurface 1.0 SgOverlaySurface.qml
+SgMenu 1.0 SgMenu.qml
+SgMenuPanel 1.0 SgMenuPanel.qml
+SgMenuItem 1.0 SgMenuItem.qml
+SgMenuSeparator 1.0 SgMenuSeparator.qml
+SgTooltip 1.0 SgTooltip.qml
+SgTooltipBody 1.0 SgTooltipBody.qml
+SgDialog 1.0 SgDialog.qml
+SgDialogBody 1.0 SgDialogBody.qml
+SgListRow 1.0 SgListRow.qml
+SgSectionHeader 1.0 SgSectionHeader.qml
+SgSeparator 1.0 SgSeparator.qml
+SgStatusDot 1.0 SgStatusDot.qml
+SgLetterTile 1.0 SgLetterTile.qml
+SgCard 1.0 SgCard.qml
+SgGroup 1.0 SgGroup.qml
+SgGroupRow 1.0 SgGroupRow.qml
+
+# Quick cards
+SgCardHeader 1.0 SgCardHeader.qml
+SgBigValue 1.0 SgBigValue.qml
+SgCountdownRing 1.0 SgCountdownRing.qml
+
+# Settings
+SgChoiceCard 1.0 SgChoiceCard.qml
+SgSwatch 1.0 SgSwatch.qml

@@ -95,7 +95,8 @@ function deviceRow(d) {
     state: d.state !== undefined ? d.state : -1,
     batteryAvailable: !!d.batteryAvailable,
     battery: d.battery !== undefined ? d.battery : 0,
-    pairing: !!d.pairing
+    pairing: !!d.pairing,
+    icon: d.icon || ""
   }
 }
 

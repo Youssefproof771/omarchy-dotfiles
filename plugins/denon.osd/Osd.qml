@@ -1,3 +1,4 @@
+import "../denon.bar/panels" as Geometry
 import QtQuick
 import QtQuick.Effects
 import Quickshell
@@ -22,38 +23,22 @@ Item {
 
   readonly property bool mediaOsd: iconKey.indexOf("media") === 0 || iconKey.indexOf("player") === 0
 
-  // The card is built out of measured columns instead of fixed widths, so it
-  // keeps exactly `pad` between border and content on every side whatever
-  // glyph or message it carries. Messages grow with their text up to
-  // `maxMessageWidth` and elide beyond it.
-  // Glass surfaces: a compact frosted pill like the bar, glyph in an accent tile.
-  readonly property int pad: Style.space(10)
-  readonly property int gap: Style.space(12)
-  readonly property int tileSize: Style.space(32)
-  readonly property string sansFamily: "Adwaita Sans"
-  // A glyph next to a message reads airier than it measures: the icon outline
-  // and the letterforms both fall away from their ink extremes, so the space
-  // between them opens up well past the nominal gap. Text takes two thirds of
-  // it; the progress bar's hard edge keeps the full gap.
-  readonly property int messageGap: Math.round(root.gap * 2 / 3)
-  readonly property int barWidth: Style.space(150)
-  readonly property int maxMessageWidth: root.mediaOsd ? Style.space(325) : Style.space(190)
-
-  // Nerd Font glyphs draw well outside their monospace cell, so the icon
-  // column is measured by ink rather than by advance width. Progress OSDs pin
-  // it to the widest glyph the model can return, so the bar doesn't shift when
-  // volume crosses an icon threshold.
-  readonly property int iconInkWidth: Math.ceil(iconMetrics.tightBoundingRect.width)
-  readonly property int iconWidth: root.hasProgress
-    ? Math.max(root.iconInkWidth, Math.ceil(widestIconMetrics.tightBoundingRect.width))
-    : root.iconInkWidth
-  // Same idea for the readout: it is as wide as the longest percentage so the
-  // digits don't jitter between 9% and 100%.
-  readonly property int valueWidth: Math.ceil(Math.max(valueMetrics.advanceWidth, messageMetrics.advanceWidth))
-  readonly property int messageWidth: Math.min(Math.ceil(messageMetrics.advanceWidth), root.maxMessageWidth)
-  readonly property int contentWidth: root.hasProgress
-    ? root.tileSize + root.gap + root.barWidth + root.gap + root.valueWidth
-    : (root.message === "" ? root.tileSize : root.tileSize + root.gap + root.messageWidth)
+  // Pebble uses the same frosted surface as the rail popups. Keep the
+  // line-icon set and honour custom progress labels, including non-percent units.
+  readonly property bool solid: Geometry.SolidGlass.on
+  readonly property int pad: solid ? 18 : Style.space(10)
+  readonly property int gap: solid ? 14 : Style.space(12)
+  readonly property int tileSize: solid ? 17 : Style.space(32)
+  readonly property int pillHeight: solid ? 48 : tileSize + pad * 2
+  readonly property int valueWidth: solid ? 30 : Math.ceil(Math.max(valueMetrics.advanceWidth, messageWidth))
+  readonly property int maxMessageWidth: solid ? (mediaOsd ? 325 : 220) : Style.space(mediaOsd ? 325 : 190)
+  readonly property int percent: hasProgress ? Math.round(value * 100 / Math.max(1, maxValue)) : 0
+  readonly property int messageWidth: Math.min(Math.ceil(messageMetrics.advanceWidth), maxMessageWidth)
+  readonly property string lineIcon: OsdModel.lineIconFor(iconKey, percent)
+  readonly property int meterWidth: solid ? 320 - pad * 2 - tileSize - gap * 2 - valueWidth : Style.space(150)
+  readonly property int contentWidth: tileSize + (hasProgress
+    ? gap * 2 + meterWidth + valueWidth
+    : message === "" ? 0 : gap + messageWidth)
 
   function iconFor(name, percent) {
     return OsdModel.iconFor(name, percent)
@@ -92,9 +77,9 @@ Item {
 
   TextMetrics {
     id: messageMetrics
-    font.family: root.sansFamily
-    font.weight: Font.DemiBold
-    font.pixelSize: Style.font.subtitle + 1
+    font.family: Geometry.SgTheme.font
+    font.weight: root.solid ? Font.Medium : Font.DemiBold
+    font.pixelSize: root.solid ? 13 : Style.font.subtitle + 1
     text: root.message
   }
 
@@ -107,14 +92,8 @@ Item {
   TextMetrics {
     id: iconMetrics
     font.family: Style.font.family
-    font.pixelSize: Style.font.iconLarge + 1
+    font.pixelSize: root.solid ? 16 : Style.font.iconLarge + 1
     text: root.icon
-  }
-
-  TextMetrics {
-    id: widestIconMetrics
-    font: iconMetrics.font
-    text: OsdModel.widestIcon
   }
 
   IpcHandler {
@@ -142,6 +121,7 @@ Item {
     mask: Region {}
 
     RectangularShadow {
+      visible: !root.solid
       x: card.x; y: card.y + 6
       width: card.width; height: card.height
       radius: card.radius
@@ -154,73 +134,104 @@ Item {
 
     BorderSurface {
       id: card
-      width: card.borderLeft + root.pad + root.contentWidth + root.pad + Style.space(4) + card.borderRight
-      height: card.borderTop + root.pad + root.tileSize + root.pad + card.borderBottom
+      width: root.contentWidth + root.pad * 2 + borderLeft + borderRight + (root.solid ? 0 : Style.space(4))
+      height: root.pillHeight + borderTop + borderBottom
       anchors.horizontalCenter: parent.horizontalCenter
       anchors.bottom: parent.bottom
-      anchors.bottomMargin: Style.space(67)
-      color: Commons.Color.popups.background
-      borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, 1)
-      radius: height / 2
+      anchors.bottomMargin: root.solid ? 56 : Style.space(67)
+      color: root.solid ? "transparent" : Commons.Color.popups.background
+      borderSpec: root.solid ? Border.none() : Border.surfaceSpec("popups", "border", Commons.Color.popups.border, 1)
+      radius: Geometry.DesktopShape.control(height / 2)
       opacity: root.opened ? 1 : 0
       scale: root.opened ? 1 : 0.96
-      Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-      Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+      Behavior on opacity { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
+      Behavior on scale { NumberAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic } }
+
+      Geometry.SgOverlaySurface {
+        visible: root.solid
+        anchors.fill: parent
+        radius: card.radius
+      }
 
       Row {
-        anchors.fill: parent
-        anchors.topMargin: card.borderTop + root.pad
-        anchors.rightMargin: card.borderRight + root.pad + Style.space(4)
-        anchors.bottomMargin: card.borderBottom + root.pad
-        anchors.leftMargin: card.borderLeft + root.pad
+        x: root.pad + card.borderLeft
+        width: root.contentWidth
+        height: parent.height
         spacing: root.gap
 
         Rectangle {
           width: root.tileSize
-          height: root.tileSize
+          height: width
           radius: width / 2
           anchors.verticalCenter: parent.verticalCenter
-          color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.18)
+          color: root.solid ? "transparent" : Util.alpha(Commons.Color.accent, 0.18)
+          Geometry.SgIcon {
+            anchors.centerIn: parent
+            visible: root.lineIcon !== ""
+            path: root.lineIcon
+            size: root.solid ? 17 : Style.space(18)
+            color: root.solid ? Geometry.SgTheme.text : Commons.Color.accent
+          }
           Text {
+            anchors.centerIn: parent
+            visible: root.lineIcon === ""
             textFormat: Text.PlainText
-            x: Math.round((parent.width - root.iconInkWidth) / 2 - iconMetrics.tightBoundingRect.x)
-            anchors.verticalCenter: parent.verticalCenter
             text: root.icon
             font: iconMetrics.font
-            color: Commons.Color.accent
+            color: root.solid ? Geometry.SgTheme.text : Commons.Color.accent
           }
         }
 
-        Rectangle {
-          visible: root.hasProgress
-          width: root.barWidth
-          height: Style.space(5)
-          radius: height / 2
+        Geometry.SgMeter {
+          visible: root.solid && root.hasProgress
+          width: root.meterWidth
           anchors.verticalCenter: parent.verticalCenter
+          thickness: 6
+          value: root.percent / 100
+        }
+
+        Rectangle {
+          visible: !root.solid && root.hasProgress
+          width: root.meterWidth
+          height: Style.space(5)
+          anchors.verticalCenter: parent.verticalCenter
+          radius: Geometry.DesktopShape.control(height / 2)
           color: Util.alpha(Commons.Color.popups.text, 0.14)
+
           Rectangle {
             height: parent.height
+            width: Math.max(height, parent.width * root.percent / 100)
             radius: parent.radius
-            width: Math.max(parent.height, parent.width * (root.hasProgress ? root.value / root.maxValue : 0))
-            opacity: root.value > 0 ? 1 : 0
+            visible: root.value > 0
             color: Commons.Color.accent
-
             Behavior on width {
               enabled: root.opened
-              NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+              NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
             }
           }
         }
 
         Text {
+          visible: root.solid && root.hasProgress
+          width: root.valueWidth
+          anchors.verticalCenter: parent.verticalCenter
+          horizontalAlignment: Text.AlignRight
           textFormat: Text.PlainText
-          visible: root.message !== ""
+          text: String(root.percent)
+          font.family: Geometry.SgTheme.mono
+          font.pixelSize: 12
+          color: Geometry.SgTheme.text
+        }
+
+        Text {
+          visible: (!root.hasProgress || !root.solid) && root.message !== ""
           width: root.hasProgress ? root.valueWidth : root.messageWidth
           horizontalAlignment: root.hasProgress ? Text.AlignRight : Text.AlignLeft
           anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
           text: root.message
           font: messageMetrics.font
-          color: Commons.Color.popups.text
+          color: root.solid ? Geometry.SgTheme.text : Commons.Color.popups.text
           elide: Text.ElideRight
           maximumLineCount: 1
         }

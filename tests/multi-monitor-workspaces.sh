@@ -172,9 +172,13 @@ wait_for_bar() {
 
 shot() {
   local screen="$1" name="$2"
-  # grim can race a just-configured output; try again before giving up.
+  # A just-configured output can return a successful but all-black frame.
+  # Retry those frames as well as capture errors, keeping the chip checks strict.
   for _ in 1 2 3 4 5; do
-    env WAYLAND_DISPLAY="$display" grim -o "$screen" "$out/$name" 2>"$tmp/grim.log" && return 0
+    if env WAYLAND_DISPLAY="$display" grim -o "$screen" "$out/$name" 2>"$tmp/grim.log"; then
+      [[ $(magick "$out/$name" -format '%[fx:maxima>0.01]' info:) == 1 ]] && return 0
+      echo "output was blank" > "$tmp/grim.log"
+    fi
     sleep 1
   done
   die "could not capture $screen: $(cat "$tmp/grim.log")"
@@ -194,18 +198,19 @@ rail_px() {
   awk -v w="$width" -v s="$(scale_of "$screen")" 'BEGIN { printf "%d", w * s + 0.5 }'
 }
 
-# The active chip is the one solid, opaque shape on the rail: the track and the
-# bar are translucent over the wallpaper and the empty workspaces are small
-# dots, so the chip's fill is by far the most common exact colour in the strip.
+# Only the workspace widget is installed. Inspect the top three rail widths,
+# which include slots 1–3 at the output's own scale. A large flat region of
+# wallpaper farther down can otherwise outnumber the opaque chip pixels.
 # Prints "colour count centre-y height" for the chip in a screenshot.
 chip_in() {
   local file="$1" width="$2" top colour count box
-  top="$(magick "$file" -crop "${width}x100000+0+0" +repage -format %c histogram:info:- |
+  local crop="${width}x$((width * 3))+0+0"
+  top="$(magick "$file" -crop "$crop" +repage -format %c histogram:info:- |
     sort -rn | awk 'NR == 1')"
   count="$(awk -F: '{ gsub(/ /, "", $1); print $1 }' <<<"$top")"
   colour="$(grep -o -m1 '#[0-9A-Fa-f]\{6\}' <<<"$top" || true)"
   [[ -n "$colour" && -n "$count" ]] || { echo "none 0 0 0"; return; }
-  box="$(magick "$file" -crop "${width}x100000+0+0" +repage \
+  box="$(magick "$file" -crop "$crop" +repage \
     -fill black +opaque "$colour" -fill white -opaque "$colour" -trim -format '%h %Y' info:)"
   awk -v c="$colour" -v n="$count" -v b="$box" \
     'BEGIN { split(b, f, " "); sub(/^\+/, "", f[2]); printf "%s %d %.1f %d\n", c, n, f[2] + f[1] / 2, f[1] }'
@@ -227,7 +232,7 @@ workspace_on() {
 }
 
 echo "Starting only denon.shell + denon.workspaces in the test session..."
-env HOME="$home" XDG_STATE_HOME="$state" OMARCHY_PATH="$omarchy" \
+env HOME="$home" XDG_CONFIG_HOME="$config" XDG_STATE_HOME="$state" OMARCHY_PATH="$omarchy" \
   WAYLAND_DISPLAY="$display" HYPRLAND_INSTANCE_SIGNATURE="$sig" \
   QS_NO_RELOAD_POPUP=1 \
   quickshell -n -p "$omarchy/shell" > "$tmp/shell.log" 2>&1 &

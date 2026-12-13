@@ -1,3 +1,4 @@
+import "../denon.bar/panels" as Geometry
 import "../denon.bar/panels" as Motion
 import QtQuick
 import QtQuick.Controls as QQC
@@ -17,8 +18,13 @@ Panel {
   moduleName: "denon.glass"
   ipcTarget: "denon.glass"
   manageIpc: false
-  implicitWidth: icon.implicitWidth
-  implicitHeight: icon.implicitHeight
+  implicitWidth: retired ? 0 : icon.implicitWidth
+  implicitHeight: retired ? 0 : icon.implicitHeight
+  // Retired (Solid Glass build-out, Package 2a): Settings > Windows > Material
+  // covers this drawer. Opening it opens that page instead; the bar icon is
+  // hidden. Set to false to bring the drawer back; nothing below was removed.
+  readonly property bool retired: true
+  function openSettings() { Quickshell.execDetached(["omarchy-shell", "denon.settings", "page", "windows/material"]) }
   readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
   readonly property color accent: Commons.Color.accent
   readonly property string family: bar ? bar.fontFamily : Style.font.family
@@ -147,11 +153,11 @@ Panel {
   }
 
   Component.onCompleted: refresh()
-  onOpenedChanged: if (opened) { openCount++; naming = false; manageId = ""; refresh() }
+  onOpenedChanged: if (opened && retired) { Qt.callLater(root.close); openSettings() } else if (opened) { openCount++; naming = false; manageId = ""; refresh() }
 
   IpcHandler {
     target: "denon.glass"
-    function open(): void { root.open(); root.refresh() }
+    function open(): void { if (root.retired) root.openSettings(); else { root.open(); root.refresh() } }
     function close(): void { root.close() }
     function state(): string { return JSON.stringify({values: root.values, preset: root.presetId, modified: root.modified, presets: root.presets.length, loaded: root.loaded, message: root.message, busy: root.busy}) }
     function set(key: string, value: string): void { root.save(key, key === "enabled" ? value === "true" : Number(value)) }
@@ -174,6 +180,7 @@ Panel {
   }
   BarIconButton {
     id: icon
+    visible: !root.retired
     anchors.fill: parent
     bar: root.bar
     text: "◈"
@@ -186,7 +193,7 @@ Panel {
     anchorItem: icon
     owner: root
     bar: root.bar
-    open: root.opened
+    open: root.opened && !root.retired
     focusTarget: keyboard
     contentWidth: popup.fittedContentWidth(Style.space(380))
     contentHeight: popup.fittedContentHeight(content.implicitHeight, Style.space(720))
@@ -227,7 +234,7 @@ Panel {
             id: toggle
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            width: Style.space(38); height: Style.space(22); radius: height / 2
+            width: Style.space(38); height: Style.space(22); radius: Geometry.DesktopShape.control(height / 2)
             color: root.values.enabled ? root.accent : root.alphaOf(root.fg, 0.16)
             border.width: root.selectedRow === 0 ? 2 : 0
             border.color: root.alphaOf(root.fg, 0.7)
@@ -365,7 +372,7 @@ Panel {
           id: footer
           width: parent.width
           height: Style.space(42)
-          radius: Style.space(12)
+          radius: Geometry.DesktopShape.panel(Style.space(12))
           readonly property string mode: root.naming ? "name" : root.managed ? "manage" : root.modified ? "dirty" : "idle"
           color: mode === "idle" ? "transparent" : mode === "dirty" ? root.alphaOf(root.accent, 0.12) : root.alphaOf(root.fg, 0.06)
           border.width: mode === "idle" ? 0 : 1
@@ -419,7 +426,7 @@ Panel {
               font.family: root.family; font.pixelSize: Style.font.body
               leftPadding: Style.space(10); rightPadding: Style.space(10)
               maximumLength: 40
-              background: Rectangle { radius: Style.space(8); color: Qt.rgba(0, 0, 0, 0.22); border.width: 1; border.color: root.alphaOf(root.accent, nameField.activeFocus ? 0.6 : 0.25) }
+              background: Rectangle { radius: Geometry.DesktopShape.control(Style.space(8)); color: Qt.rgba(0, 0, 0, 0.22); border.width: 1; border.color: root.alphaOf(root.accent, nameField.activeFocus ? 0.6 : 0.25) }
               onAccepted: root.finishNaming(text)
               Keys.onEscapePressed: root.cancelNaming()
             }
@@ -467,7 +474,7 @@ Panel {
     ClippingRectangle {
       id: frame
       width: parent.width; height: parent.height
-      radius: Style.space(10)
+      radius: Geometry.DesktopShape.control(Style.space(10))
       color: tile.dashed ? "transparent" : root.alphaOf(root.fg, 0.06)
     }
     // Dashed outline for the "+ Save" tile (drawn as a faint border).
@@ -529,7 +536,7 @@ Panel {
     property Item preview: null
     property real opacityValue: 0.8
     readonly property var look: preview ? preview.look : ({})
-    radius: Style.space(5)
+    radius: Geometry.DesktopShape.control(Style.space(5))
     color: "transparent"
     Image {
       x: -win.x; y: -win.y
@@ -590,7 +597,7 @@ Panel {
       Rectangle {
         id: track
         anchors.verticalCenter: parent.verticalCenter
-        width: parent.width; height: Style.space(6); radius: height / 2
+        width: parent.width; height: Style.space(6); radius: Geometry.DesktopShape.control(height / 2)
         color: root.alphaOf(root.fg, mouse.containsMouse || sl.dragging ? 0.16 : 0.1)
         Rectangle {
           width: Math.max(track.height, track.width * sl.progress); height: parent.height; radius: parent.radius
@@ -640,7 +647,7 @@ Panel {
     height: Style.space(28)
     width: pillText.implicitWidth + Style.space(22)
     anchors.verticalCenter: parent ? parent.verticalCenter : undefined
-    radius: Style.space(8)
+    radius: Geometry.DesktopShape.control(Style.space(8))
     color: primary ? root.accent : danger && pillMouse.containsMouse ? root.alphaOf(Commons.Color.urgent, 0.25) : pillMouse.containsMouse ? root.alphaOf(root.fg, 0.1) : "transparent"
     border.width: cursor ? 2 : 0
     border.color: root.alphaOf(root.fg, 0.7)

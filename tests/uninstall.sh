@@ -81,6 +81,38 @@ out="$(run "$repo/uninstall.sh" --yes)"
 grep -q "Nothing to undo" <<<"$out" || grep -q "Put back" <<<"$out" && ok "a second uninstall is harmless" || bad "a second uninstall is harmless" "$out"
 same "...and the home still matches" "$start" "$(tree)"
 
+echo "upgrade from a release without Settings"
+seed
+mkdir -p "$home/.config/omarchy-dotfiles-backup/older/.config/omarchy"
+cp "$home/.config/omarchy/shell.json" "$home/.config/omarchy-dotfiles-backup/older/.config/omarchy/"
+mkdir -p "$home/.config/omarchy/plugins/denon.settings"
+echo original > "$home/.config/omarchy/plugins/denon.settings/my-file"
+run "$repo/install.sh" --yes >/dev/null
+run "$repo/install.sh" --yes >/dev/null
+run "$repo/uninstall.sh" --yes >/dev/null
+grep -qx original "$home/.config/omarchy/plugins/denon.settings/my-file" && ok "upgrade restores an existing Settings directory" || bad "upgrade lost Settings"
+
+echo "optional GTK styles"
+seed
+theme="$home/.local/state/omarchy/current/theme"
+mkdir -p "$theme" "$home/.config/gtk-4.0"
+echo 'background="#1c202a"' > "$theme/colors.toml"
+css="$home/.config/gtk-4.0/gtk.css"
+echo '/* existing rule */' > "$css"
+start="$(tree)"
+run "$repo/install.sh" --yes >/dev/null
+[[ ! -e "$home/.config/gtk-3.0/gtk.css" ]] && ok "GTK is opt-in" || bad "default install touched GTK"
+run "$repo/install.sh" --yes --gtk >/dev/null
+run "$repo/install.sh" --gtk --yes >/dev/null
+same "one import on reinstall" 1 "$(grep -c '@import' "$css")"
+grep -q 'existing rule' "$css" && ok "retained CSS" || bad "lost existing CSS"
+echo 'background="#fefefe"' > "$theme/colors.toml"
+run "$home/.config/omarchy/hooks/theme-set.d/90-pebble-gtk"
+grep -q '#fefefe' "$home/.config/gtk-4.0/omarchy-pebble.css" && ok "theme hook refreshed palette" || bad "stale GTK theme"
+echo 'background="#1c202a"' > "$theme/colors.toml"
+run "$repo/uninstall.sh" --yes >/dev/null
+same "GTK uninstall restores original files" "$start" "$(tree)"
+
 echo "no backup folder"
 seed; run "$repo/install.sh" --yes >/dev/null; rm -rf "$home/.config/omarchy-dotfiles-backup"; installed="$(tree)"
 out="$(run "$repo/uninstall.sh" --yes 2>&1)" && bad "refuses without the originals" "$out" || ok "refuses without the originals"

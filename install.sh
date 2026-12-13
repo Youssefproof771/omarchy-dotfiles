@@ -4,10 +4,21 @@
 #
 #   ./install.sh          install, asking once before changing anything
 #   ./install.sh --yes    install without asking
+#   ./install.sh --gtk    also style native GTK apps
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 config="$HOME/.config"
+
+auto=0
+gtk=0
+for option in "$@"; do
+  case "$option" in
+    --yes) auto=1 ;;
+    --gtk) gtk=1 ;;
+    *) echo "usage: ./install.sh [--yes] [--gtk]" >&2; exit 2 ;;
+  esac
+done
 
 if ! command -v omarchy >/dev/null 2>&1; then
   echo "omarchy not found. These dots need Omarchy (https://omarchy.org)." >&2
@@ -29,10 +40,10 @@ external=(
   "https://github.com/denonmaryland/omarchy-softly io.github.denonmaryland.softly"
 )
 
-if [[ "${1:-}" != "--yes" ]]; then
+if (( !auto )); then
   cat <<EOF
 This will install into your home folder:
-  - 24 shell plugins       -> ~/.config/omarchy/plugins/
+  - 31 shell plugins       -> ~/.config/omarchy/plugins/
   - bar layout             -> ~/.config/omarchy/shell.json
   - Hyprland look and keys -> ~/.config/hypr/ (monitors.lua is left alone)
   - fastfetch and foot     -> ~/.config/fastfetch/, ~/.config/foot/
@@ -42,6 +53,9 @@ This will install into your home folder:
 
 Anything it replaces is backed up to a new folder in ~/.config/omarchy-dotfiles-backup/.
 EOF
+  if (( gtk )); then
+    echo "Also add Pebble imports to GTK 3 and 4 and a theme-set hook."
+  fi
   read -r -p "Continue? [y/N] " answer || answer=""
   [[ "$answer" == [yY]* ]] || { echo "Nothing changed."; exit 0; }
 fi
@@ -58,11 +72,14 @@ fi
 mkdir -p "$config/omarchy-dotfiles-backup"
 backup="$(mktemp -d "$config/omarchy-dotfiles-backup/$(date +%Y%m%d-%H%M%S)-XXXX")"
 
+# Mark this as an install with per-path tracking, even if interrupted early.
+: > "$backup/.targets"
+
 # Save a copy of a path (if it exists) into the backup, keeping its place
 # relative to $HOME. Only the first copy of each path is kept.
 save() {
   local dest="$1" rel="${1#"$HOME"/}"
-  [[ -e "$dest" && ! -e "$backup/$rel" ]] || return 0
+  [[ ( -e "$dest" || -L "$dest" ) && ! -e "$backup/$rel" && ! -L "$backup/$rel" ]] || return 0
   mkdir -p "$backup/$(dirname "$rel")"
   cp -a "$dest" "$backup/$rel"
 }
@@ -71,6 +88,9 @@ save() {
 place() {
   local src="$1" dest="$2"
   save "$dest"
+  # A first installation may predate a new plugin or helper. Record exactly
+  # which targets this run touched, including those that had no original.
+  printf '%s\n' "${dest#"$HOME"/}" >> "$backup/.targets"
   rm -rf -- "$dest"
   mkdir -p "$(dirname "$dest")"
   cp -a "$src" "$dest"
@@ -160,6 +180,19 @@ if "hello-lock" in missing:
     d["disabledPlugins"] = [p for p in d.get("disabledPlugins", []) if p != "omarchy.lock"]
 json.dump(d, open(path, "w"), indent=2)
 PY
+fi
+
+if (( gtk )); then
+  for version in 3 4; do
+    save "$config/gtk-$version.0/gtk.css"
+    save "$config/gtk-$version.0/omarchy-pebble.css"
+  done
+  save "$config/omarchy/hooks/theme-set.d/90-pebble-gtk"
+  if /usr/bin/python3 -B "$HOME/.local/share/omarchy-shape/pebble_gtk.py" --enable; then
+    echo "Pebble GTK enabled. Reopen GTK apps to load it."
+  else
+    echo "Desktop installed without changing the GTK theme." >&2
+  fi
 fi
 
 echo "Reloading..."

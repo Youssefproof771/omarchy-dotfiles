@@ -27,12 +27,22 @@ Item {
   // Pebble Shell (denon.shell): panels become drawers attached to the rail,
   // flush against it, joined by concave necks. Off for every other bar.
   readonly property var shellBar: PanelMotion.bar && PanelMotion.bar.shellMode === true ? PanelMotion.bar : null
-  readonly property bool attached: !!shellBar && (barPos === "left" || barPos === "right")
+  // Solid Glass: a panel is a card standing off the rail, with its own rim,
+  // hairline and shadow, as in the design system. The corner fan stays part
+  // of the rail: its content is laid out for the quarter circle.
+  readonly property bool attached: !!shellBar && (!SolidGlass.on || shape === "fan")
+  // Which way the rail runs: a side rail grows drawers sideways, a top or
+  // bottom rail grows them down or up.
+  readonly property bool railVertical: barPos === "left" || barPos === "right"
   readonly property int neck: 18
   // "card": a drawer at its icon. "fan": a quarter circle grown out of the
-  // rail's bottom corner (the control corner), contentWidth = its radius.
+  // corner at the rail's far end (the control corner), contentWidth = its
+  // radius. fanSX/fanSY say which way the quarter opens from that corner:
+  // +1/+1 is the left rail's bottom-left corner (opens right and up).
   property string shape: "card"
   readonly property int frameInset: attached ? shellBar.frameThickness : 0
+  readonly property int fanSX: barPos === "left" ? 1 : -1
+  readonly property int fanSY: barPos === "top" ? -1 : 1
   readonly property real screenW: popupScreen ? popupScreen.width : 0
   readonly property real screenH: popupScreen ? popupScreen.height : 0
   readonly property real barW: anchorWindow ? anchorWindow.width : 0
@@ -41,7 +51,9 @@ Item {
   readonly property real barY: anchorWindow ? anchorWindow.margins.top : 0
   readonly property real availableCardWidth: Math.max(120, screenW - ((barPos === "left" || barPos === "right") ? barW + barX + gap + margin : margin * 2))
   readonly property real availableCardHeight: Math.max(120, screenH - ((barPos === "top" || barPos === "bottom") ? barH + (barPos === "top" ? barY : anchorWindow ? anchorWindow.margins.bottom : 0) + gap + margin : margin * 2))
-  readonly property real verticalContentInset: padding * 2 + Border.top(borderSpec) + Border.bottom(borderSpec)
+  property bool fromControls: false
+  readonly property int returnHeight: fromControls ? Style.space(38) : 0
+  readonly property real verticalContentInset: returnHeight + padding * 2 + Border.top(borderSpec) + Border.bottom(borderSpec)
   readonly property Item body: bodyItem
   default property alias contentItem: bodyItem.data
 
@@ -67,8 +79,19 @@ Item {
     watcher.transform
     if (!anchorItem || !anchorWindow) return Qt.point(margin, margin)
     var p = anchorItem.mapToItem(anchorWindow.contentItem, 0, 0)
-    if (attached && shape === "fan")
-      return Qt.point(Math.round(barPos === "left" ? barW : screenW - barW - contentWidth), Math.round(screenH - frameInset - contentHeight))
+    if (attached && shape === "fan") {
+      // The inner corner where the rail's far end meets the frame.
+      var cx = barPos === "left" ? barW : railVertical ? screenW - barW : screenW - frameInset
+      var cy = barPos === "top" ? barH : barPos === "bottom" ? screenH - barH : screenH - frameInset
+      return Qt.point(Math.round(fanSX > 0 ? cx : cx - contentWidth), Math.round(fanSY > 0 ? cy - contentHeight : cy))
+    }
+    if (attached && !railVertical) {
+      // Flush under a top rail (over a bottom one); centred on the icon but
+      // kept clear of the side frames so both necks land in the open area.
+      var hx = p.x + anchorItem.width / 2 - contentWidth / 2
+      var hlo = frameInset + neck, hhi = screenW - frameInset - neck - contentWidth
+      return Qt.point(Math.round(Math.max(hlo, Math.min(hx, hhi))), Math.round(barPos === "top" ? barH : screenH - barH - contentHeight))
+    }
     if (attached) {
       // Flush to the rail; centred on the icon but kept clear of the frame
       // so both necks land in the open screen area.

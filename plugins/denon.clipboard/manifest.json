@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "denon.clipboard",
+  "name": "Clipboard",
+  "version": "1.0.0",
+  "author": "denon",
+  "description": "Clipboard history and search using Omarchy’s existing capture scripts.",
+  "kinds": [
+    "overlay"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "overlay": "Clipboard.qml"
+  },
+  "omarchy": {
+    "clonedFrom": "omarchy.clipboard"
+  }
+}

@@ -75,10 +75,6 @@
           "hidden": true
         },
         {
-          "id": "denon.dropbox",
-          "hidden": true
-        },
-        {
           "id": "denon.power",
           "hidden": true
         },
@@ -103,7 +99,11 @@
     "denon.menu",
     "hello-lock",
     "denon.osd",
-    "denon.polkit"
+    "denon.polkit",
+    "denon.clipboard",
+    "denon.emojis",
+    "denon.image-picker",
+    "denon.reminders"
   ],
   "disabledPlugins": [
     "omarchy.battery",
@@ -111,7 +111,11 @@
     "omarchy.menu",
     "omarchy.lock",
     "omarchy.osd",
-    "omarchy.polkit"
+    "omarchy.polkit",
+    "omarchy.clipboard",
+    "omarchy.emojis",
+    "omarchy.image-picker",
+    "omarchy.reminders"
   ],
   "idle": {
     "lock": 300,
@@ -138,6 +142,27 @@
     },
     {
       "id": "denon.menu"
+    },
+    {
+      "id": "denon.settings"
+    },
+    {
+      "id": "denon.about"
+    },
+    {
+      "id": "denon.apps"
+    },
+    {
+      "id": "denon.clipboard"
+    },
+    {
+      "id": "denon.emojis"
+    },
+    {
+      "id": "denon.image-picker"
+    },
+    {
+      "id": "denon.reminders"
     }
   ],
   "version": 1

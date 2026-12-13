@@ -1,4 +1,6 @@
+import "../denon.bar/panels" as Geometry
 import "../denon.bar/panels" as Motion
+import "../denon.bar/panels" as Kit
 import QtQuick
 import QtQuick.Controls
 import Quickshell
@@ -27,6 +29,45 @@ Panel {
   readonly property var mprisPlayers: Mpris.players ? Mpris.players.values : []
   readonly property var mediaService: bar?.shell?.firstPartyServiceFor("omarchy.media")
   readonly property var activeMediaPlayer: mediaService ? mediaService.activePlayer : null
+  // ---- Media card (Package 4) ----
+  // The media service's pick when the host offers it; otherwise the playing
+  // player with a track, else the first one with a track.
+  readonly property var mediaPlayer: {
+    if (activeMediaPlayer) return activeMediaPlayer
+    var first = null
+    for (var i = 0; i < mprisPlayers.length; i++) {
+      var p = mprisPlayers[i]
+      if (!p || !(p.trackTitle || p.trackArtist) || p.playbackState === MprisPlaybackState.Stopped) continue
+      if (p.isPlaying) return p
+      if (!first) first = p
+    }
+    return first
+  }
+  readonly property bool hasMediaCard: !!mediaPlayer && !!(mediaPlayer.trackTitle || mediaPlayer.trackArtist)
+  readonly property bool mediaCardOpen: opened && hasMediaCard
+  readonly property bool mediaPlaying: !!mediaPlayer && mediaPlayer.isPlaying === true
+  readonly property real mediaLength: mediaPlayer && mediaPlayer.lengthSupported ? Number(mediaPlayer.length) || 0 : 0
+  readonly property bool mediaHasLength: mediaLength > 0 && !!mediaPlayer && mediaPlayer.positionSupported
+  property real mediaPosition: 0
+  function syncMediaPosition() {
+    mediaPosition = mediaPlayer && mediaPlayer.positionSupported ? Math.max(0, Number(mediaPlayer.position) || 0) : 0
+  }
+  function mediaTime(seconds) {
+    var t = Math.max(0, Math.floor(Number(seconds) || 0))
+    var h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60
+    var ss = (s < 10 ? "0" : "") + s
+    return h > 0 ? h + ":" + (m < 10 ? "0" : "") + m + ":" + ss : m + ":" + ss
+  }
+  onMediaCardOpenChanged: if (mediaCardOpen) syncMediaPosition()
+  onMediaPlayerChanged: if (mediaCardOpen) syncMediaPosition()
+  onMediaPlayingChanged: if (mediaCardOpen) syncMediaPosition()
+  // The position only ticks while the card is open and the track plays.
+  Timer {
+    interval: 1000
+    repeat: true
+    running: root.mediaCardOpen && root.mediaPlaying && root.mediaHasLength
+    onTriggered: root.syncMediaPosition()
+  }
 
   readonly property var candidateSinks: {
     var list = []
@@ -727,6 +768,164 @@ Panel {
           width: scrollArea.availableWidth
           spacing: Style.space(14)
 
+          // ---------- Media (Paper Q3 "Media", Package 4) ----------
+          // The playing track from MPRIS with its transport. Output stays in
+          // the existing Output section below, so no second picker here.
+          Column {
+            id: mediaCard
+            visible: root.hasMediaCard
+            width: parent.width
+            spacing: 16
+
+            Kit.SgCardHeader {
+              width: parent.width
+              title: "Media"
+              meta: root.mediaPlaying ? "Playing" : "Paused"
+            }
+
+            Row {
+              width: parent.width
+              spacing: 12
+              Rectangle {
+                id: artTile
+                width: 48
+                height: 48
+                radius: Kit.SgTheme.radius
+                color: Kit.SgTheme.tile
+                border.width: 1
+                border.color: Kit.SgTheme.tileBorder
+                clip: true
+                Kit.SgIcon {
+                  anchors.centerIn: parent
+                  visible: artImage.status !== Image.Ready
+                  size: 18
+                  path: "M9 17.5V6l10-2v11.5M4,17.5a2.5,2.5 0 1 0 5,0a2.5,2.5 0 1 0 -5,0M14,15.5a2.5,2.5 0 1 0 5,0a2.5,2.5 0 1 0 -5,0"
+                }
+                Image {
+                  id: artImage
+                  anchors.fill: parent
+                  anchors.margins: 1
+                  source: root.mediaCardOpen && root.mediaPlayer && root.mediaPlayer.trackArtUrl ? root.mediaPlayer.trackArtUrl : ""
+                  fillMode: Image.PreserveAspectCrop
+                  asynchronous: true
+                  cache: true
+                  sourceSize.width: 96
+                  sourceSize.height: 96
+                  visible: status === Image.Ready
+                }
+              }
+              Column {
+                width: parent.width - artTile.width - parent.spacing
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 1
+                Text {
+                  width: parent.width
+                  text: root.mediaPlayer ? (root.mediaPlayer.trackTitle || root.mediaPlayer.identity || "Unknown track") : ""
+                  textFormat: Text.PlainText
+                  elide: Text.ElideRight
+                  color: Kit.SgTheme.text
+                  font.family: Kit.SgTheme.font
+                  font.pixelSize: 15
+                  font.weight: Font.Medium
+                }
+                Text {
+                  width: parent.width
+                  text: root.mediaPlayer && root.mediaPlayer.trackArtist ? root.mediaPlayer.trackArtist : "Unknown artist"
+                  textFormat: Text.PlainText
+                  elide: Text.ElideRight
+                  color: Kit.SgTheme.muted
+                  font.family: Kit.SgTheme.font
+                  font.pixelSize: 13
+                }
+              }
+            }
+
+            Column {
+              visible: root.mediaHasLength
+              width: parent.width
+              spacing: 8
+              Kit.SgMeter {
+                width: parent.width
+                thickness: 4
+                value: root.mediaHasLength ? root.mediaPosition / root.mediaLength : 0
+              }
+              Item {
+                width: parent.width
+                height: 16
+                Text {
+                  text: root.mediaTime(root.mediaPosition)
+                  color: Kit.SgTheme.faint
+                  font.family: Kit.SgTheme.mono
+                  font.pixelSize: 11
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+                Text {
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: root.mediaTime(root.mediaLength)
+                  color: Kit.SgTheme.faint
+                  font.family: Kit.SgTheme.mono
+                  font.pixelSize: 11
+                }
+              }
+            }
+
+            Row {
+              anchors.horizontalCenter: parent.horizontalCenter
+              spacing: 16
+              MediaGhostButton {
+                anchors.verticalCenter: parent.verticalCenter
+                iconPath: "M19 6v12l-9-6zM6 6v12"
+                enabled: !!root.mediaPlayer && root.mediaPlayer.canGoPrevious
+                tip: "Previous"
+                onClicked: root.mediaPlayer.previous()
+              }
+              Rectangle {
+                id: playButton
+                anchors.verticalCenter: parent.verticalCenter
+                width: 40
+                height: 40
+                radius: 20
+                readonly property bool can: !!root.mediaPlayer && root.mediaPlayer.canTogglePlaying
+                color: !can ? Kit.SgTheme.inkOff : playMouse.pressed ? Kit.SgTheme.inkPress : playMouse.containsMouse ? Kit.SgTheme.inkHover : Kit.SgTheme.ink
+                Kit.SolidEdge { force: true; shown: playButton.can; edgeColor: "transparent"; rimColor: Kit.SgTheme.inkTop }
+                Row {
+                  visible: root.mediaPlaying
+                  anchors.centerIn: parent
+                  spacing: 4
+                  Rectangle { width: 4; height: 14; radius: 1.5; color: Kit.SgTheme.inkFg }
+                  Rectangle { width: 4; height: 14; radius: 1.5; color: Kit.SgTheme.inkFg }
+                }
+                Kit.SgIcon {
+                  visible: !root.mediaPlaying
+                  anchors.centerIn: parent
+                  anchors.horizontalCenterOffset: 1
+                  size: 16
+                  name: "play"
+                  color: playButton.can ? Kit.SgTheme.inkFg : Kit.SgTheme.disabled
+                }
+                MouseArea {
+                  id: playMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  enabled: playButton.can
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.mediaPlayer.togglePlaying()
+                }
+                Kit.SgTooltip { text: root.mediaPlaying ? "Pause" : "Play"; visible: playMouse.containsMouse }
+              }
+              MediaGhostButton {
+                anchors.verticalCenter: parent.verticalCenter
+                iconPath: "M5 6v12l9-6zM18 6v12"
+                enabled: !!root.mediaPlayer && root.mediaPlayer.canGoNext
+                tip: "Next"
+                onClicked: root.mediaPlayer.next()
+              }
+            }
+
+            Kit.SgSeparator { kind: "hairline" }
+          }
+
           // ---------- Hero: speaker icon · title/status ----------
           Item {
             id: heroItem
@@ -738,7 +937,7 @@ Panel {
               id: heroTile
               width: Style.space(36)
               height: width
-              radius: Style.space(10)
+              radius: Geometry.DesktopShape.control(Style.space(10))
               anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
               color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
@@ -791,8 +990,8 @@ Panel {
                 text: "Sound"
                 color: root.bar.foreground
                 font.family: root.bar.fontFamily
-                font.pixelSize: Motion.PanelMotion.tide ? Style.space(20) : Style.font.title + 1
-                font.weight: Motion.PanelMotion.tide ? Font.Light : Font.DemiBold
+                font.pixelSize: Motion.SolidGlass.on ? Style.space(17) : Motion.PanelMotion.tide ? Style.space(20) : Style.font.title + 1
+                font.weight: Motion.SolidGlass.on ? Font.Medium : Motion.PanelMotion.tide ? Font.Light : Font.DemiBold
                 elide: Text.ElideRight
                 width: parent.width
               }
@@ -902,7 +1101,7 @@ Panel {
                 anchors.verticalCenter: parent.verticalCenter
                 height: Style.space(28)
                 width: Math.min(parent.width * 0.62, outChipRow.implicitWidth + Style.space(22))
-                radius: height / 2
+                radius: Geometry.DesktopShape.control(height / 2)
                 color: Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, outChipMouse.containsMouse || root.outputDevicesOpen ? 0.1 : 0.05)
                 border.width: 1
                 border.color: Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.08)
@@ -1052,7 +1251,7 @@ Panel {
                 anchors.verticalCenter: parent.verticalCenter
                 height: Style.space(28)
                 width: Math.min(parent.width * 0.62, inChipRow.implicitWidth + Style.space(22))
-                radius: height / 2
+                radius: Geometry.DesktopShape.control(height / 2)
                 color: Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, inChipMouse.containsMouse || root.inputDevicesOpen ? 0.1 : 0.05)
                 border.width: 1
                 border.color: Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.08)
@@ -1142,6 +1341,30 @@ Panel {
   // Output device row — cursor target inside the "output" section. Mouse
   // hover updates the panel cursor at the root; visuals come entirely
   // from hasCursor/current via CursorSurface, never from containsMouse.
+  component MediaGhostButton: Rectangle {
+    id: ghost
+    property string iconPath: ""
+    property string tip: ""
+    signal clicked()
+    width: 34
+    height: 34
+    radius: Kit.SgTheme.radius
+    color: ghostMouse.pressed && ghost.enabled ? Kit.SgTheme.ctlPressFill : ghostMouse.containsMouse && ghost.enabled ? Kit.SgTheme.ghostHover : "transparent"
+    Kit.SgIcon {
+      anchors.centerIn: parent
+      path: ghost.iconPath
+      color: !ghost.enabled ? Kit.SgTheme.disabled : ghostMouse.containsMouse ? Kit.SgTheme.text : Kit.SgTheme.textSoft
+    }
+    MouseArea {
+      id: ghostMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: ghost.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+      onClicked: if (ghost.enabled) ghost.clicked()
+    }
+    Kit.SgTooltip { text: ghost.tip; visible: ghostMouse.containsMouse && ghost.tip !== "" }
+  }
+
   component SinkRow: CursorSurface {
     id: sinkRow
     required property var node

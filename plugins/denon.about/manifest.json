@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "denon.about",
+  "name": "About",
+  "version": "0.1.0",
+  "author": "denon",
+  "description": "Hardware, software and update information for this computer.",
+  "kinds": [
+    "service"
+  ],
+  "entryPoints": {
+    "service": "Service.qml"
+  }
+}

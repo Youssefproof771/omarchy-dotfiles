@@ -17,9 +17,11 @@ Rectangle {
   radius: Style.cornerRadius
   // Tide: the track dissolves to a hairline outline; the selected option's
   // own fill still marks the choice.
-  color: PanelMotion.tide ? "transparent" : lightTheme ? Qt.rgba(foreground.r, foreground.g, foreground.b, 0.06) : Qt.rgba(0, 0, 0, 0.24)
-  border.width: 1
+  color: SolidGlass.on ? SolidGlass.well : PanelMotion.tide ? "transparent" : lightTheme ? Qt.rgba(foreground.r, foreground.g, foreground.b, 0.06) : Qt.rgba(0, 0, 0, 0.24)
+  border.width: SolidGlass.on ? 0 : 1
   border.color: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.08)
+  // Solid Glass: shaded under its upper lip, lit along the lower.
+  SolidEdge { kind: "well" }
 
   Item {
     id: holder

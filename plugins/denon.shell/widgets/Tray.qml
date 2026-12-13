@@ -1,3 +1,4 @@
+import "../../denon.bar/panels" as Geometry
 import "../../denon.bar/panels" as Motion
 import Quickshell
 import QtQuick
@@ -579,7 +580,7 @@ BarWidget {
 
           Rectangle {
             anchors.fill: parent
-            radius: Style.space(8)
+            radius: Geometry.DesktopShape.control(Style.space(8))
             color: backMouse.containsMouse ? Style.hoverFillFor(root.foreground, root.foreground) : "transparent"
           }
 
@@ -693,7 +694,7 @@ BarWidget {
               Rectangle {
                 visible: !menuRow.modelData.isSeparator
                 anchors.fill: parent
-                radius: Style.space(8)
+                radius: Geometry.DesktopShape.control(Style.space(8))
                 color: rowMouse.containsMouse && menuRow.modelData.enabled ? Style.hoverFillFor(root.foreground, root.foreground) : "transparent"
               }
 
@@ -830,7 +831,7 @@ BarWidget {
     Rectangle {
       visible: Motion.PanelMotion.tide
       anchors.centerIn: parent
-      width: Style.space(28); height: width; radius: Style.space(8)
+      width: Style.space(28); height: width; radius: Geometry.DesktopShape.control(Style.space(8))
       color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.12)
       opacity: mouseArea.containsMouse ? 1 : trayItemRoot.menuShown ? 0.6 : 0
       scale: mouseArea.containsMouse || trayItemRoot.menuShown ? 1 : 0.86

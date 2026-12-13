@@ -1,3 +1,4 @@
+import "../../denon.bar/panels" as Geometry
 import QtQuick
 import qs.Commons
 import qs.Commons as Commons
@@ -35,11 +36,12 @@ Item {
     visible: root.iconComponent !== null
     width: root.tileSize
     height: root.tileSize
-    radius: Style.space(10)
+    radius: Geometry.DesktopShape.control(Style.space(10))
     anchors.left: parent.left
     anchors.verticalCenter: parent.verticalCenter
-    color: PanelMotion.tide ? "transparent" : Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.16)
+    color: SolidGlass.on ? SolidGlass.control : PanelMotion.tide ? "transparent" : Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.16)
     opacity: root.iconOpacity
+    SolidEdge { kind: "control" }
 
     Loader {
       id: iconLoader
@@ -73,8 +75,9 @@ Item {
         width: Math.min(implicitWidth, Math.max(0, parent.width - (detailText.visible ? detailText.implicitWidth + Style.space(8) : 0)))
         color: root.foreground
         font.family: root.fontFamily
-        font.pixelSize: PanelMotion.tide ? Style.space(20) : Style.font.title + 1
-        font.weight: PanelMotion.tide ? Font.Light : Font.DemiBold
+        // Solid Glass sets a card's title in a calm medium weight.
+        font.pixelSize: SolidGlass.on ? Style.space(17) : PanelMotion.tide ? Style.space(20) : Style.font.title + 1
+        font.weight: SolidGlass.on ? Font.Medium : PanelMotion.tide ? Font.Light : Font.DemiBold
         elide: Text.ElideRight
       }
 

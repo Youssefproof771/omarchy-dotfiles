@@ -1,3 +1,4 @@
+import "../denon.bar/panels" as Geometry
 import "../denon.bar/panels" as Motion
 import QtQuick
 import QtQuick.Effects
@@ -140,6 +141,78 @@ BarWidget {
       root.dispatch("hl.dsp.focus({ workspace = \"" + id + "\" })")
   }
 
+  // Scrolling over the rail steps one workspace per notch (a touchpad adds
+  // its small deltas up to a notch's worth) and holds at either end. Steps
+  // count from where the last scroll asked to go, not from what Hyprland has
+  // reported yet, so a quick flick of several notches isn't lost while the
+  // switch is in flight; the pill's springs keep their speed across them.
+  property real wheelAccumulator: 0
+  property int pendingId: -1
+  onShownIdChanged: if (root.shownId === root.pendingId) root.pendingId = -1
+  Timer { id: pendingReset; interval: 600; onTriggered: root.pendingId = -1 }
+
+  function scrollWorkspaces(delta) {
+    var wheel = Util.wheelSteps(root.wheelAccumulator, delta)
+    root.wheelAccumulator = wheel.remainder
+    if (wheel.steps === 0) return
+    var list = root.ids
+    var from = root.pendingId > 0 && list.indexOf(root.pendingId) !== -1 ? root.pendingId : root.shownId
+    var index = list.indexOf(from)
+    if (index === -1) return
+    var next = list[Math.max(0, Math.min(list.length - 1, index - wheel.steps))]
+    if (next === from) return
+    root.pendingId = next
+    pendingReset.restart()
+    root.focusWorkspace(next)
+  }
+
+  // The slots live in a ListModel that is synced, not replaced, when the
+  // workspace list changes, so existing slots keep their delegates (a plain
+  // JS array model rebuilds every one). A workspace that appears opens its
+  // place from nothing; one that goes is marked leaving, closes its place on
+  // the same spring, and only then is removed.
+  ListModel { id: slotModel }
+  property bool slotsPrimed: false
+
+  function syncSlots() {
+    var want = root.ids
+    var kept = []
+    for (var i = 0; i < slotModel.count; i++) {
+      var entry = slotModel.get(i)
+      var wanted = want.indexOf(entry.wsId) !== -1
+      if (entry.leaving !== !wanted) slotModel.setProperty(i, "leaving", !wanted)
+      if (wanted) kept.push(entry.wsId)
+    }
+    // If the slots we keep are no longer in the wanted order (workspaces
+    // moved between monitors), start over rather than animate a shuffle.
+    var order = want.filter(function(id) { return kept.indexOf(id) !== -1 })
+    if (order.join(",") !== kept.join(",")) {
+      slotModel.clear()
+      for (var r = 0; r < want.length; r++) slotModel.append({ wsId: want[r], leaving: false, fresh: false })
+      return
+    }
+    for (var j = 0; j < want.length; j++) {
+      if (kept.indexOf(want[j]) !== -1) continue
+      // Insert just after the slot of the workspace before it.
+      var at = 0
+      if (j > 0) {
+        for (var k = 0; k < slotModel.count; k++) if (slotModel.get(k).wsId === want[j - 1]) { at = k + 1; break }
+      }
+      slotModel.insert(at, { wsId: want[j], leaving: false, fresh: root.slotsPrimed })
+      kept.push(want[j])
+    }
+  }
+
+  function dropSlot(id) {
+    for (var i = 0; i < slotModel.count; i++) {
+      var entry = slotModel.get(i)
+      if (entry.wsId === id && entry.leaving) { slotModel.remove(i); return }
+    }
+  }
+
+  onIdsChanged: root.syncSlots()
+  Component.onCompleted: { root.syncSlots(); Qt.callLater(function() { root.slotsPrimed = true }) }
+
   // Omarchy 4.5's layout commands call `omarchy-shell omarchy.workspaces
   // refresh`. This widget draws no layout glyph, so a refresh re-reads the
   // blocks and asks Hyprland for its monitors and workspaces. Those are
@@ -173,11 +246,13 @@ BarWidget {
     }
   }
 
-  readonly property real trailingGap: root.vertical ? 0 : Style.spaceReal(1.5)
+  readonly property real trailingGap: root.vertical || tideRail ? 0 : Style.spaceReal(1.5)
   // Pebble Shell rail (Paper "Fan" iteration): a recessed capsule track,
   // empty workspaces as dots, the focused one a tall accent pill with its
   // number. The chip below is that pill; rows spring between 16 and 50px.
-  readonly property bool tideRail: root.vertical && Motion.PanelMotion.tide
+  // A top or bottom rail lays the same track on its side (tideRow).
+  readonly property bool tideRail: Motion.PanelMotion.tide
+  readonly property bool tideRow: tideRail && !root.vertical
   readonly property real trackPad: tideRail ? Style.space(7) : 0
   readonly property var ids: workspaceIds()
   readonly property int focusedIndex: shownId > 0 ? ids.indexOf(shownId) : -1
@@ -196,7 +271,10 @@ BarWidget {
   function depthValue(key, fallback) { var n = Number(depthProfile[key]); return isNaN(n) ? fallback : Math.max(0, Math.min(1, n)) }
   readonly property real height01: depthValue("win_depth", 0.6)
   readonly property real sheen01: depthValue("win_lip", 0.6)
-  readonly property color accent: Commons.Color.accent
+  // Solid Glass: the chip is the ink, the one solid pane; colour is kept for
+  // what it means.
+  readonly property bool solid: Geometry.SolidGlass.on
+  readonly property color accent: solid ? Geometry.SolidGlass.primary : Commons.Color.accent
   readonly property real recessNight: {
     var c = Commons.Color.bar.background
     var brightness = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
@@ -212,103 +290,170 @@ BarWidget {
     onLoaded: { try { root.depthSettings = JSON.parse(text()) } catch (e) { root.depthSettings = {} } }
   }
 
-  implicitWidth: grid.implicitWidth + trailingGap
-  implicitHeight: grid.implicitHeight + trackPad * 2
+  implicitWidth: grid.implicitWidth + trailingGap + (tideRow ? trackPad * 2 : 0)
+  implicitHeight: grid.implicitHeight + (tideRow ? 0 : trackPad * 2)
 
   Rectangle {
     id: track
     visible: root.tideRail
-    width: Style.space(28)
-    height: root.height
-    x: (root.barSize - width) / 2
-    radius: width / 2
-    color: root.lightTheme ? Qt.rgba(0, 0, 0, 0.07) : Qt.rgba(0, 0, 0, 0.3)
+    width: root.tideRow ? root.width : Style.space(28)
+    height: root.tideRow ? Style.space(28) : root.height
+    x: root.tideRow ? 0 : (root.barSize - width) / 2
+    y: root.tideRow ? (root.height - height) / 2 : 0
+    radius: Geometry.DesktopShape.control(Math.min(width, height) / 2)
+    color: root.solid ? Geometry.SolidGlass.well : root.lightTheme ? Qt.rgba(0, 0, 0, 0.07) : Qt.rgba(0, 0, 0, 0.3)
+    // Solid Glass: a groove, shaded under its upper lip and lit along the lower.
+    Geometry.SolidEdge { kind: "well" }
     // Shade cast down from the rim, and a faint lit lip at the bottom.
     Rectangle {
+      visible: !root.solid
       anchors.fill: parent
       radius: parent.radius
       gradient: Gradient {
         GradientStop { position: 0; color: Qt.rgba(0, 0, 0, root.lightTheme ? 0.12 : 0.35) }
-        GradientStop { position: 0.12; color: "transparent" }
-        GradientStop { position: 0.92; color: "transparent" }
+        GradientStop { position: root.tideRow ? 0.3 : 0.12; color: "transparent" }
+        GradientStop { position: root.tideRow ? 0.8 : 0.92; color: "transparent" }
         GradientStop { position: 1; color: Qt.rgba(1, 1, 1, root.lightTheme ? 0.35 : 0.06) }
       }
     }
   }
 
   // ---------------------------------------------------------- focus chip
-  // One chip travels between numbers on a spring (bounces once, then
-  // settles). The spring is integrated here, per real frame, so its velocity
-  // is known: the chip stretches with its *speed* (round at rest, at launch
-  // and at the top of the bounce), leans slightly into its direction of
-  // travel, and keeps its momentum when you switch again mid-flight.
+  // Two edges, two springs (after shoji-bar-4's workspace pill): the edge in
+  // front of the travel chases the new number on a quick spring, the edge
+  // behind follows on a slow one. The gap between them is the stretch, so
+  // the chip reaches out, then gathers itself in behind, like a caterpillar.
+  // Both springs are integrated here per real frame and keep their velocity
+  // when you switch again mid-flight; only the roles swap if you reverse.
   Item {
     id: chip
+    // On the rail the chip carries its own number and stretches over its
+    // neighbours, so it draws above their dots (it takes no input, so clicks
+    // still reach the slots). Elsewhere the slots' numerals sit on top of it.
+    z: root.tideRail ? 1 : 0
     // Raised: a 22px pebble (a true circle at rest, a capsule while it
     // stretches). Recessed/flat: the original 23×22 rounded socket.
     readonly property bool round: root.material === "raised" || root.tideRail
-    readonly property real baseW: root.tideRail ? Style.space(22) : round ? 22 : 23
-    readonly property real baseH: root.tideRail ? Style.space(40) : 22
-    readonly property Item target: root.focusedIndex >= 0 && repeater.count > root.focusedIndex ? repeater.itemAt(root.focusedIndex) : null
-    readonly property real targetC: target ? (root.vertical ? grid.y + target.y + target.height / 2 : grid.x + target.x + target.width / 2) : center
-    property real center: 0
-    property real velocity: 0
+    readonly property real baseW: root.tideRail ? Style.space(root.tideRow ? 40 : 22) : round ? 22 : 23
+    readonly property real baseH: root.tideRail ? Style.space(root.tideRow ? 22 : 40) : 22
+    readonly property Item target: {
+      var count = repeater.count
+      for (var i = 0; i < count; i++) {
+        var slot = repeater.itemAt(i)
+        if (slot && slot.wsId === root.shownId && !slot.leaving) return slot
+      }
+      return null
+    }
+    readonly property real targetC: target ? (root.vertical ? grid.y + target.y + target.height / 2 : grid.x + target.x + target.width / 2) : (lo + hi) / 2
+    // Size along the direction of travel at rest, and across it.
+    readonly property real along: root.vertical ? baseH : baseW
+    readonly property real across: root.vertical ? baseW : baseH
+    readonly property real goalLo: targetC - along / 2
+    readonly property real goalHi: targetC + along / 2
+    property real lo: 0
+    property real hi: 0
+    property real vLo: 0
+    property real vHi: 0
+    // +1 while travelling toward larger x/y (the hi edge leads), -1 back.
+    property int heading: 1
     property bool ready: false
-    property real pop: 1
 
-    // Damping ratio ~0.58: one ~10% overshoot, arrives in ~170ms, at rest by
-    // ~0.5s. Same bounce the user tuned, without Qt SpringAnimation's fixed
-    // 16ms steps (which double-step a frame now and then at 60Hz).
-    readonly property real stiffness: 290
-    readonly property real damping: 19.6
+    // shoji-bar-4's pair: lead 900 at damping ratio 0.7 (a quick reach with a
+    // ~5% overshoot), trail 260 at 0.85 (slower, settles almost without one).
+    // Damping = 2 * ratio * sqrt(stiffness).
+    readonly property real leadK: 900
+    readonly property real leadC: 42
+    readonly property real trailK: 260
+    readonly property real trailC: 27.4
+    readonly property bool moving: lo !== goalLo || hi !== goalHi || vLo !== 0 || vHi !== 0
+
+    function settle() { lo = goalLo; hi = goalHi; vLo = 0; vHi = 0 }
     function step(dt) {
       var n = Math.max(1, Math.ceil(dt / 0.004)), h = dt / n
-      var x = center, v = velocity, goal = targetC
+      var hiLeads = heading > 0
+      var kLo = hiLeads ? trailK : leadK, cLo = hiLeads ? trailC : leadC
+      var kHi = hiLeads ? leadK : trailK, cHi = hiLeads ? leadC : trailC
+      var a = lo, va = vLo, b = hi, vb = vHi, ga = goalLo, gb = goalHi
       for (var i = 0; i < n; i++) {
-        v += (stiffness * (goal - x) - damping * v) * h
-        x += v * h
+        va += (kLo * (ga - a) - cLo * va) * h
+        a += va * h
+        vb += (kHi * (gb - b) - cHi * vb) * h
+        b += vb * h
       }
-      if (Math.abs(goal - x) < 0.05 && Math.abs(v) < 1) { x = goal; v = 0 }
-      velocity = v
-      center = x
+      if (Math.abs(ga - a) < 0.05 && Math.abs(va) < 1) { a = ga; va = 0 }
+      if (Math.abs(gb - b) < 0.05 && Math.abs(vb) < 1) { b = gb; vb = 0 }
+      // The leading edge's overshoot must never pass the trailing one.
+      var minLen = along * 0.6
+      if (b - a < minLen) { var m = (a + b) / 2; a = m - minLen / 2; b = m + minLen / 2 }
+      lo = a; vLo = va; hi = b; vHi = vb
     }
     FrameAnimation {
-      running: chip.ready && (chip.center !== chip.targetC || chip.velocity !== 0)
+      running: chip.ready && chip.moving
       onTriggered: chip.step(Math.min(frameTime > 0 ? frameTime : 1 / 60, 1 / 30))
     }
 
     onTargetCChanged: {
-      if (!ready) { center = targetC; return }
-      // A small anticipation dip on a fresh move only; rapid repeat switches
-      // just redirect the moving chip without restarting it.
-      if (target && Math.abs(velocity) < 40) launch.restart()
+      // Animations off (omarchy toggle animations): jump straight there.
+      if (!ready || Style.duration(100) === 0) { settle(); return }
+      var c = (lo + hi) / 2
+      if (Math.abs(targetC - c) > 0.5) heading = targetC > c ? 1 : -1
     }
-    Component.onCompleted: { center = targetC; Qt.callLater(function() { chip.center = chip.targetC; chip.ready = true }) }
-
-    SequentialAnimation {
-      id: launch
-      NumberAnimation { target: chip; property: "pop"; to: 0.95; duration: 60; easing.type: Easing.OutQuad }
-      NumberAnimation { target: chip; property: "pop"; to: 1; duration: 260; easing.type: Easing.OutBack; easing.overshoot: 2.2 }
+    Component.onCompleted: {
+      settle()
+      shownLabel = root.labelFor(root.shownId)
+      Qt.callLater(function() { chip.settle(); chip.ready = true })
     }
 
-    // Deformation follows speed: up to +10px along the travel (a 1-step move
-    // peaks near +6px) and at most 5% thinner across it.
-    readonly property real speed: Math.abs(velocity)
-    readonly property real stretch: Math.min(10, speed * 0.024)
-    readonly property real thin: Math.min(baseH * 0.05, speed * 0.002)
-    readonly property real w: (root.vertical ? baseW - thin : baseW + stretch) * pop
-    readonly property real h: (root.vertical ? baseH + stretch : baseH - thin) * pop
-    readonly property real lead: (velocity >= 0 ? 1 : -1) * stretch * 0.3
+    // The chip spans its two edges, and thins a little across the travel as
+    // it stretches (at most 8%), the way a stretched drop would.
+    readonly property real len: hi - lo
+    readonly property real mid: (lo + hi) / 2
+    readonly property real thin: Math.min(across * 0.08, Math.max(0, len - along) * 0.05)
+    readonly property real w: root.vertical ? across - thin : len
+    readonly property real h: root.vertical ? len : across - thin
+
+    // The number travels with the chip instead of switching ahead of it: the
+    // old one is shown until the chip is under way, then slides out the back
+    // as the new one slides in from the front. It is driven by how far the
+    // chip has actually gone, so it follows the springs, mid-flight redirects
+    // included, and needs no timer of its own.
+    property string shownLabel: ""
+    property string leavingLabel: ""
+    property real fromC: 0
+    readonly property real progress: {
+      var span = targetC - fromC
+      if (Math.abs(span) < 1) return 1
+      return Math.max(0, Math.min(1, (mid - fromC) / span))
+    }
+    function smooth(e0, e1, x) { var t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t) }
+    readonly property real labelIn: leavingLabel === "" ? 1 : smooth(0.35, 0.8, progress)
+    readonly property real labelOut: leavingLabel === "" ? 0 : 1 - smooth(0.1, 0.5, progress)
+    // Cleared once the chip comes to rest, not when progress reads 1: right
+    // after the switch the target hasn't moved yet, which also reads as 1.
+    onMovingChanged: if (!moving) leavingLabel = ""
+
+    Connections {
+      target: root
+      function onShownIdChanged() {
+        var next = root.labelFor(root.shownId)
+        if (next === chip.shownLabel) return
+        if (!chip.ready || Style.duration(100) === 0) { chip.shownLabel = next; chip.leavingLabel = ""; return }
+        // Mid-change, whichever number is mostly showing is the one leaving.
+        chip.leavingLabel = chip.leavingLabel !== "" && chip.labelIn < 0.5 ? chip.leavingLabel : chip.shownLabel
+        chip.shownLabel = next
+        chip.fromC = chip.mid
+      }
+    }
     // Rest on whole device pixels so the edges stay crisp at fractional scale.
     readonly property real dpr: Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1
     function snap(v) { return Math.round(v * dpr) / dpr }
     width: snap(w)
     height: snap(h)
-    x: snap(root.vertical ? (root.barSize - w) / 2 : center - w / 2 + lead)
-    y: snap(root.vertical ? center - h / 2 + lead : (root.barSize - h) / 2)
+    x: snap(root.vertical ? (root.barSize - w) / 2 : mid - w / 2)
+    y: snap(root.vertical ? mid - h / 2 : (root.barSize - h) / 2)
     opacity: target ? 1 : 0
     Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-    property real radius: round ? height / 2 : Math.min(7, height / 2)
+    property real radius: Geometry.DesktopShape.control(round ? height / 2 : Math.min(7, height / 2))
     Behavior on radius { SpringAnimation { spring: 3; damping: 0.3; epsilon: 0.05 } }
 
     // Raised: a small drop shadow, cut away under the translucent pebble.
@@ -333,6 +478,7 @@ BarWidget {
           ? Qt.rgba(root.accent.r * 0.45, root.accent.g * 0.45, root.accent.b * 0.45, root.lightTheme ? 0.3 : 0.45)
           : Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.40)
       Behavior on color { ColorAnimation { duration: 240; easing.type: Easing.OutCubic } }
+      Geometry.SolidEdge { kind: "ink"; shown: root.tideRail }
 
       // Raised: convex sheen, lit on top and shaded at the bottom.
       Rectangle {
@@ -357,16 +503,18 @@ BarWidget {
       }
     }
 
-    Text {
-      visible: root.tideRail
-      anchors.centerIn: parent
-      text: root.perMonitor ? root.labelFor(root.shownId)
-        : Hyprland.focusedWorkspace ? (Hyprland.focusedWorkspace.id === 10 ? "0" : String(Hyprland.focusedWorkspace.id)) : ""
-      color: root.lightTheme ? "white" : Commons.Color.background
-      font.family: root.bar ? root.bar.fontFamily : Style.font.family
-      font.pixelSize: Style.space(11)
-      font.weight: Font.Bold
-      renderType: Text.NativeRendering
+    // Incoming number: arrives from the side the chip is heading to.
+    ChipLabel {
+      text: chip.shownLabel
+      opacity: chip.labelIn
+      shift: (1 - chip.labelIn) * Style.space(9) * chip.heading
+    }
+    // Outgoing number: drifts out the back as it fades.
+    ChipLabel {
+      visible: root.tideRail && chip.leavingLabel !== ""
+      text: chip.leavingLabel
+      opacity: chip.labelOut
+      shift: -(1 - chip.labelOut) * Style.space(9) * chip.heading
     }
 
     // One continuous rim, top to bottom: a pebble catches the light on top and
@@ -386,6 +534,20 @@ BarWidget {
       c3: root.material === "raised" ? Qt.rgba(0, 0, 0, bottomA * 0.45) : Qt.rgba(1, 1, 1, bottomA * 0.35)
       c4: root.material === "raised" ? Qt.rgba(0, 0, 0, bottomA) : Qt.rgba(1, 1, 1, bottomA)
     }
+  }
+
+  // A workspace number inside the chip, offset along the direction of travel.
+  component ChipLabel: Text {
+    property real shift: 0
+    visible: root.tideRail
+    textFormat: Text.PlainText
+    x: (chip.width - width) / 2 + (root.vertical ? 0 : shift)
+    y: (chip.height - height) / 2 + (root.vertical ? shift : 0)
+    color: root.solid ? Geometry.SolidGlass.primaryFg : root.lightTheme ? "white" : Commons.Color.background
+    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+    font.pixelSize: Style.space(11)
+    font.weight: Font.Bold
+    renderType: Text.NativeRendering
   }
 
   // A 1px rounded ring whose colour follows a five-stop vertical gradient.
@@ -463,55 +625,105 @@ BarWidget {
   GridLayout {
     id: grid
     anchors.fill: parent
-    anchors.rightMargin: root.trailingGap
-    anchors.topMargin: root.trackPad
-    anchors.bottomMargin: root.trackPad
+    anchors.rightMargin: root.trailingGap + (root.tideRow ? root.trackPad : 0)
+    anchors.leftMargin: root.tideRow ? root.trackPad : 0
+    anchors.topMargin: root.tideRow ? 0 : root.trackPad
+    anchors.bottomMargin: root.tideRow ? 0 : root.trackPad
     columns: root.vertical ? 1 : root.ids.length
-    columnSpacing: root.vertical ? 0 : Style.space(2)
+    columnSpacing: root.vertical || root.tideRail ? 0 : Style.space(2)
     rowSpacing: root.vertical && !root.tideRail ? Style.space(2) : 0
 
     Repeater {
       id: repeater
-      model: root.ids
+      model: slotModel
 
       Item {
         id: workspaceDelegate
-        required property int modelData
+        required property int wsId
+        required property bool leaving
+        required property bool fresh
 
-        readonly property var workspace: root.workspaceById(modelData)
+        readonly property var workspace: root.workspaceById(wsId)
         readonly property bool occupied: workspace !== null && workspace.toplevels.values.length > 0
-        readonly property bool focused: root.shownId > 0 && root.shownId === modelData
+        readonly property bool focused: root.shownId > 0 && root.shownId === wsId && !leaving
 
-        implicitWidth: root.vertical ? root.barSize : Style.space(23)
-        implicitHeight: root.tideRail ? (focused ? Style.space(46) : Style.space(14)) : root.barSize
-        Behavior on implicitHeight { enabled: root.tideRail; NumberAnimation { duration: 340; easing.type: Easing.OutBack; easing.overshoot: 1.3 } }
+        // The slot's length along the rail is a spring too (critically damped
+        // a touch under 1, so it settles without a visible bounce): the
+        // focused slot widens from 14 to 46 as the pill arrives, a new
+        // workspace opens its place from 0, and a leaving one closes to 0.
+        readonly property real restSize: root.tideRail ? Style.space(focused ? 46 : 14)
+          : root.vertical ? root.barSize : Style.space(23)
+        readonly property real goal: leaving ? 0 : restSize
+        // Set once on creation (not bound), so a change of restSize is
+        // something to spring to rather than an instant jump.
+        property real size: 0
+        property real vel: 0
+        property bool primed: false
+        // How far the slot has opened, measured against an unfocused slot so
+        // that growing for focus doesn't read as half-open.
+        readonly property real openSize: root.tideRail ? Style.space(14) : restSize
+        readonly property real presence: openSize > 0 ? Math.max(0, Math.min(1, size / openSize)) : 1
+        readonly property real slotK: 520
+        readonly property real slotC: 41 // damping ratio 0.9
+
+        function step(dt) {
+          var n = Math.max(1, Math.ceil(dt / 0.004)), h = dt / n
+          var x = size, v = vel
+          for (var i = 0; i < n; i++) {
+            v += (slotK * (goal - x) - slotC * v) * h
+            x += v * h
+          }
+          if (Math.abs(goal - x) < 0.05 && Math.abs(v) < 1) { x = goal; v = 0 }
+          if (x < 0) { x = 0; v = 0 }
+          vel = v
+          size = x
+        }
+        FrameAnimation {
+          running: workspaceDelegate.primed && (workspaceDelegate.size !== workspaceDelegate.goal || workspaceDelegate.vel !== 0)
+          onTriggered: workspaceDelegate.step(Math.min(frameTime > 0 ? frameTime : 1 / 60, 1 / 30))
+        }
+        onGoalChanged: if (!primed || Style.duration(100) === 0) { size = goal; vel = 0 }
+        onSizeChanged: if (leaving && size <= 0.5) Qt.callLater(root.dropSlot, wsId)
+        onLeavingChanged: if (leaving && (!primed || Style.duration(100) === 0)) Qt.callLater(root.dropSlot, wsId)
+        Component.onCompleted: {
+          size = fresh ? 0 : restSize
+          Qt.callLater(function() { workspaceDelegate.primed = true })
+        }
+
+        implicitWidth: root.vertical ? root.barSize : size
+        implicitHeight: root.vertical ? size : root.barSize
+        clip: presence < 1 && (fresh || leaving)
 
         Rectangle {
           visible: root.tideRail
           anchors.centerIn: parent
           width: Style.space(7); height: width; radius: width / 2
           color: Qt.rgba(root.bar ? root.bar.foreground.r : 1, root.bar ? root.bar.foreground.g : 1, root.bar ? root.bar.foreground.b : 1, workspaceDelegate.occupied ? 0.7 : 0.28)
-          opacity: workspaceDelegate.focused ? 0 : 1
-          Behavior on opacity { NumberAnimation { duration: 160 } }
+          // Grows in with its place, rather than popping in at full size.
+          scale: 0.4 + 0.6 * workspaceDelegate.presence
+          opacity: workspaceDelegate.focused ? 0 : workspaceDelegate.presence
+          Behavior on opacity { enabled: workspaceDelegate.primed && workspaceDelegate.presence >= 1; NumberAnimation { duration: Style.duration(160) } }
         }
 
         WidgetButton {
           id: workspaceButton
           anchors.fill: parent
           bar: root.bar
-          text: root.labelFor(workspaceDelegate.modelData)
+          enabled: !workspaceDelegate.leaving
+          text: root.labelFor(workspaceDelegate.wsId)
           // WidgetButton centers a whole font line box and rounds its anchor
           // position. Digits have no descenders, and unequal side bearings
           // (especially 1 and 4), so that leaves their ink high and off-center.
           // Keep its existing hit target/tooltip/click registration, and draw
           // the numeral ourselves around the same center the chip targets.
           labelVisible: false
-          opacity: workspaceDelegate.occupied || workspaceDelegate.focused ? 1 : 0.5
+          opacity: (workspaceDelegate.occupied || workspaceDelegate.focused ? 1 : 0.5) * workspaceDelegate.presence
           horizontalMargin: 6
           verticalPadding: 6
           fixedWidth: parent.width
           fixedHeight: parent.height
-          onPressed: function() { root.focusWorkspace(workspaceDelegate.modelData) }
+          onPressed: function() { root.focusWorkspace(workspaceDelegate.wsId) }
+          onWheelMoved: function(delta) { root.scrollWorkspaces(delta) }
 
           TextMetrics {
             id: digitMetrics

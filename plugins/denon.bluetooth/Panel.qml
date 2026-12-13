@@ -1,3 +1,4 @@
+import "../denon.bar/panels" as Geometry
 import "../denon.bar/panels" as Motion
 import QtQuick
 import QtQuick.Controls
@@ -9,6 +10,7 @@ import qs.Ui
 import qs.Commons
 import qs.Commons as Commons
 import "Model.js" as Model
+import "../denon.bar/panels" as Kit
 
 Panel {
   id: root
@@ -38,6 +40,20 @@ Panel {
   readonly property var pipewireNodes: Pipewire.nodes ? Pipewire.nodes.values : []
   property var pendingAudioOutputDevice: null
   property int pendingAudioOutputAttempts: 0
+
+  // Paper Q1 device glyphs, by the BlueZ icon name.
+  function deviceIconPath(device) {
+    var icon = String(device && device.icon || "")
+    if (icon.indexOf("headset") >= 0 || icon.indexOf("headphone") >= 0 || icon.indexOf("audio") >= 0)
+      return "M4 14v-2a8 8 0 0 1 16 0v2M4.8,14h0.9a1.8,1.8 0 0 1 1.8,1.8v2.9a1.8,1.8 0 0 1 -1.8,1.8h-0.9a1.8,1.8 0 0 1 -1.8,-1.8v-2.9a1.8,1.8 0 0 1 1.8,-1.8zM18.3,14h0.9a1.8,1.8 0 0 1 1.8,1.8v2.9a1.8,1.8 0 0 1 -1.8,1.8h-0.9a1.8,1.8 0 0 1 -1.8,-1.8v-2.9a1.8,1.8 0 0 1 1.8,-1.8z"
+    if (icon.indexOf("keyboard") >= 0)
+      return "M5,6.5h14a2.5,2.5 0 0 1 2.5,2.5v6a2.5,2.5 0 0 1 -2.5,2.5h-14a2.5,2.5 0 0 1 -2.5,-2.5v-6a2.5,2.5 0 0 1 2.5,-2.5zM6.5 10.5h.01M10 10.5h.01M14 10.5h.01M17.5 10.5h.01M8 14h8"
+    if (icon.indexOf("mouse") >= 0)
+      return "M12,3a5.5,5.5 0 0 1 5.5,5.5v7a5.5,5.5 0 0 1 -11,0v-7a5.5,5.5 0 0 1 5.5,-5.5zM12 7v3"
+    if (icon.indexOf("phone") >= 0)
+      return "M8,3h8a2,2 0 0 1 2,2v14a2,2 0 0 1 -2,2h-8a2,2 0 0 1 -2,-2v-14a2,2 0 0 1 2,-2zM11 18h2"
+    return "M7 7l10 10-5 5V2l5 5L7 17"
+  }
 
   function deviceLabel(device) {
     return Model.deviceLabel(device)
@@ -188,7 +204,7 @@ Panel {
     var rows = scrollRows
     if (index < 0 || index >= rows.length) return ""
     if (index > 0 && rows[index - 1].section === rows[index].section) return ""
-    return rows[index].section === "known" ? "PAIRED" : "AVAILABLE"
+    return rows[index].section === "known" ? "Paired" : "Available"
   }
 
   function audioSinks() {
@@ -596,39 +612,6 @@ Panel {
     onTriggered: root.switchPendingAudioOutput()
   }
 
-  Timer {
-    id: phraseTimer
-    interval: 2800
-    running: root.opened && root.rotatingPhrases
-    repeat: true
-    onTriggered: phraseSwap.restart()
-  }
-
-  SequentialAnimation {
-    id: phraseSwap
-    PropertyAnimation {
-      target: heroStatus; property: "opacity"
-      to: 0.0; duration: 180; easing.type: Easing.OutQuad
-    }
-    ScriptAction {
-      script: root.phraseIndex = (root.phraseIndex + 1) % root.activePhrases.length
-    }
-    PropertyAnimation {
-      target: heroStatus; property: "opacity"
-      to: 1.0; duration: 260; easing.type: Easing.InQuad
-    }
-  }
-
-  Connections {
-    target: root
-    function onRotatingPhrasesChanged() {
-      if (!root.rotatingPhrases) {
-        phraseSwap.stop()
-        heroStatus.opacity = 1.0
-      }
-    }
-  }
-
   // Not adapter.enabled: that writes BlueZ's Powered, which nothing persists, so
   // the adapter came back on at the next boot. omarchy-bluetooth-power moves the
   // rfkill soft block instead, which systemd-rfkill restores across reboots.
@@ -671,7 +654,8 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(380))
+    padding: 18
+    contentWidth: panel.fittedContentWidth(340)
     contentHeight: panel.fittedContentHeight(column.implicitHeight)
 
     PanelKeyCatcher {
@@ -690,110 +674,34 @@ Panel {
         if (t === "b" || t === "B") root.toggleBluetooth()
       }
 
+      // ---------- Solid Glass card (Paper Q1 "Bluetooth") ----------
       Column {
         id: column
-        anchors.fill: parent
-        spacing: Style.space(14)
+        width: parent.width
+        spacing: 16
 
-        // ---------- Hero: Bluetooth icon · status ----------
-        Item {
+        Kit.SgCardHeader {
           width: parent.width
-          implicitHeight: Math.max(heroTile.height, heroLabels.implicitHeight, powerSwitch.implicitHeight)
-
-          // Status only — the switch owns toggling, mouse and keyboard alike.
-          Rectangle {
-            id: heroTile
-            width: Style.space(36)
-            height: width
-            radius: Style.space(10)
-            anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
-            // Tide: the icon stands bare, no tile behind it.
-            color: Motion.PanelMotion.tide ? "transparent" : Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
-          }
-
-          Text {
-            id: heroIcon
-            textFormat: Text.PlainText
-            anchors.horizontalCenter: heroTile.horizontalCenter
-            anchors.verticalCenter: parent.verticalCenter
-            text: root.icon
-            color: Commons.Color.accent
-            font.family: root.bar.fontFamily
-            font.pixelSize: Style.font.iconLarge
-            opacity: root.adapter && root.adapter.enabled ? 1.0 : 0.5
-          }
-
-          // Compact on/off switch on the trailing edge of the hero, and the
-          // header's only cursor target.
-          ToggleSwitch {
+          title: "Bluetooth"
+          meta: !root.adapter ? "" : root.adapter.enabled ? "On" : "Off"
+          Kit.SgSwitch {
             id: powerSwitch
             visible: !!root.adapter
             checked: !!root.adapter && root.adapter.enabled
-            hasCursor: root.headerHasCursor
-            foreground: root.bar.foreground
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            onHovered: function(on) { if (on) root.setHeaderCursor() }
+            autoToggle: false
             onToggled: root.toggleBluetooth()
-
-            PanelToolTip {
-              visible: powerSwitch.containsMouse
-              text: root.toggleHint
-              fontFamily: root.bar.fontFamily
-            }
-          }
-
-          Column {
-            id: heroLabels
-            anchors.left: heroTile.right
-            anchors.leftMargin: Style.space(12)
-            anchors.right: parent.right
-            anchors.rightMargin: powerSwitch.visible ? powerSwitch.width + Style.space(12) : 0
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.space(2)
-
-            Text {
-              text: "Bluetooth"
-              color: root.bar.foreground
-              font.family: root.bar.fontFamily
-              font.pixelSize: Motion.PanelMotion.tide ? Style.space(20) : Style.font.title + 1
-              font.weight: Motion.PanelMotion.tide ? Font.Light : Font.DemiBold
-              elide: Text.ElideRight
-              width: parent.width
-            }
-
-            Text {
-              id: heroStatus
-              textFormat: Text.PlainText
-              text: root.glassSentence(root.heroStatusText)
-              color: Qt.rgba(root.bar.foreground.r, root.bar.foreground.g, root.bar.foreground.b, 0.6)
-              font.family: root.bar.fontFamily
-              font.pixelSize: Style.font.bodySmall + 1
-              elide: Text.ElideRight
-              width: parent.width
-            }
+            Kit.SgTooltip { visible: powerSwitch.hovered; text: root.toggleHint }
           }
         }
 
-        // Scrollable device list — capped so a noisy neighborhood doesn't
-        // grow the popup past the screen.
-        Motion.GlassSeparator {
-          foreground: root.bar.foreground
-        }
+        Kit.SgSeparator { width: parent.width }
 
         Column {
           id: connectedList
           visible: root.connectedDevices.length > 0
           width: parent.width
-          spacing: Style.space(10)
-
-          Motion.GlassSection {
-            text: "CONNECTED"
-            foreground: root.bar.foreground
-            fontFamily: root.bar.fontFamily
-          }
-
+          spacing: 2
+          SectionLabel { text: "Connected" }
           Repeater {
             model: root.connectedRows
             DeviceRow {
@@ -808,33 +716,24 @@ Panel {
           }
         }
 
-        Motion.GlassSeparator {
-          visible: root.connectedDevices.length > 0 && root.scrollRows.length > 0
-          foreground: root.bar.foreground
-        }
-
-        // ListView, not a Flickable: it owns the scroll position, so it keeps
-        // the current row visible on j/k, re-clamps itself when discovery
-        // shortens the list, and — because Contain only moves when a row is
-        // actually clipped — never lurches under a hovering mouse.
+        // Paired, then whatever the scan found. ListView, not a Flickable: it
+        // owns the scroll position, keeps the current row visible on j/k and
+        // re-clamps itself when discovery shortens the list.
         ListView {
           id: deviceListView
+          visible: root.scrollRows.length > 0
           width: parent.width
-          height: Math.min(contentHeight, Style.space(400))
-          spacing: Style.space(10)
+          height: Math.min(contentHeight, 280)
+          spacing: 0
           clip: true
           boundsBehavior: Flickable.StopAtBounds
           interactive: contentHeight > height
-
           ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
           model: root.scrollRows
           currentIndex: root.scrollRowIndex
-          // Deferred by a turn. Called straight out of the signal the position
-          // does not take — verified with the cursor six rows down and
-          // contentY still 0 — because scrollRows is rebuilt every time
-          // discovery reports, and swapping the model resets the view out from
-          // under the call. Network's list is stable enough not to need this.
+          // Deferred by a turn: scrollRows is rebuilt every time discovery
+          // reports, and swapping the model resets the view under the call.
           onCurrentIndexChanged: if (currentIndex >= 0) Qt.callLater(keepCurrentVisible)
           function keepCurrentVisible() {
             if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
@@ -844,29 +743,15 @@ Panel {
             required property var modelData
             required property int index
             readonly property string sectionTitle: root.scrollSectionTitle(index)
-
             width: ListView.view.width
-            height: delegateColumn.implicitHeight
+            height: delegateColumn.implicitHeight + 2
 
             Column {
               id: delegateColumn
               width: parent.width
-              spacing: Style.space(10)
-
-              Motion.GlassSeparator {
-                visible: index > 0 && sectionTitle !== ""
-                height: visible ? implicitHeight : 0
-                foreground: root.bar.foreground
-              }
-
-              Motion.GlassSection {
-                visible: sectionTitle !== ""
-                height: visible ? implicitHeight : 0
-                text: sectionTitle
-                foreground: root.bar.foreground
-                fontFamily: root.bar.fontFamily
-              }
-
+              spacing: 0
+              Item { visible: index > 0 && sectionTitle !== ""; width: 1; height: visible ? 14 : 0 }
+              SectionLabel { visible: sectionTitle !== ""; height: visible ? 22 : 0; text: sectionTitle }
               DeviceRow {
                 width: parent.width
                 dev: modelData.dev
@@ -879,24 +764,53 @@ Panel {
         }
 
         Text {
+          visible: !root.adapter || !root.adapter.enabled
+          x: 8
+          width: parent.width - 16
+          text: !root.adapter ? "No Bluetooth adapter" : "Turn Bluetooth on to see your devices"
           textFormat: Text.PlainText
-          visible: root.connectedDevices.length === 0 && root.scrollRows.length === 0
-          text: !root.adapter ? "No Bluetooth adapter"
-              : !root.adapter.enabled ? "Turn Bluetooth on to scan"
-              : "Scanning for devices…"
-          color: Qt.darker(root.bar.foreground, 1.5)
-          font.family: root.bar.fontFamily
-          font.pixelSize: Style.font.bodySmall
           wrapMode: Text.WordWrap
+          color: Kit.SgTheme.faint
+          font.family: Kit.SgTheme.font
+          font.pixelSize: 13
+        }
+
+        Kit.SgSeparator { visible: !!root.adapter && root.adapter.enabled; width: parent.width }
+
+        // ---------- Footer: pair, and the scan's progress ----------
+        Column {
+          visible: !!root.adapter && root.adapter.enabled
           width: parent.width
+          spacing: 2
+          FooterRow {
+            width: parent.width
+            iconPath: "M12 5v14M5 12h14"
+            label: "Pair new device"
+            tooltip: "Scan for devices nearby"
+            onClicked: {
+              root.owesDiscoveryStop = true
+              if (root.adapter && !root.adapter.discovering) root.adapter.discovering = true
+            }
+          }
+          FooterRow {
+            width: parent.width
+            iconPath: "M12 4a8 8 0 0 1 8 8"
+            trackPath: "M4,12a8,8 0 1 0 16,0a8,8 0 1 0 -16,0"
+            label: root.adapter && root.adapter.discovering ? "Scanning for devices…" : "Not scanning"
+            quiet: true
+            meta: root.discoveredDevices.length + " found"
+            interactive: false
+          }
         }
       }
     }
   }
 
-  // Two-line device row showing name + live status. Pending state is owned
-  // by the panel so it survives rows moving between sections.
-  component DeviceRow: CursorSurface {
+  // Device row (Paper Q1): 34 tall, radius 11. The connected device is the
+  // armed row with its battery; paired ones say "Not connected". Click
+  // connects or disconnects; hover reveals Forget. Pending state is owned by
+  // the panel so it survives rows moving between sections.
+  component DeviceRow: Item {
     id: row
     required property var dev
     required property int rowIndex
@@ -912,37 +826,34 @@ Panel {
       if (isDiscovered) return "Pair"
       return "Connect"
     }
-
     readonly property bool rowSelected: root.cursorActive && root.focusSection === sectionName && root.selectedIndex === rowIndex
+    readonly property bool hasCursor: rowSelected && !root.actionFocused
     readonly property bool forgetAvailable: (sectionName === "known" || sectionName === "connected") && !isDiscovered
-    readonly property bool showForgetButton: forgetAvailable && (rowMouse.containsMouse || rowSelected)
-
-    hasCursor: rowSelected && !root.actionFocused
-    current: isConnected
-    foreground: root.bar.foreground
-    fill: root.hoverFill
-    currentFill: root.selectedFill
+    readonly property bool showForgetButton: forgetAvailable && (rowMouse.containsMouse || forgetMouse.containsMouse || rowSelected)
+    readonly property bool armed: sectionName === "connected"
+    readonly property bool hot: rowMouse.containsMouse || forgetMouse.containsMouse
 
     readonly property string statusText: {
       if (!dev) return ""
       if (action === "forgetting") return "Forgetting…"
       if (action === "disconnecting" || devState === 2) return "Disconnecting…"
-      if (isConnected) {
-        if (dev.batteryAvailable) return Math.round(dev.battery * 100) + "%"
-        return sectionName === "connected" ? "" : "Connected"
-      }
+      if (isConnected) return dev.batteryAvailable ? "" : (sectionName === "connected" ? "" : "Connected")
       if (action === "connecting" || devState === 3 || dev.pairing === true) return "Connecting…"
       if (isDiscovered) return ""
-      return ""
+      return "Not connected"
     }
 
-    readonly property color statusColor: {
-      if (isConnected) return root.bar.foreground
-      if (action !== "" || devState === 3 || dev.pairing === true) return root.bar.foreground
-      return Qt.darker(root.bar.foreground, 1.5)
-    }
+    implicitHeight: 34
+    height: 34
 
-    implicitHeight: rowContent.implicitHeight + Style.spacing.rowPaddingX
+    Rectangle {
+      anchors.fill: parent
+      radius: Kit.SgTheme.radius
+      color: row.armed ? (row.hot ? Kit.SgTheme.ctlHoverFill : Kit.SgTheme.ctlFill) : row.hot ? Kit.SgTheme.ghostHover : "transparent"
+      border.width: row.armed || row.hasCursor ? 1 : 0
+      border.color: row.hasCursor ? Kit.SgTheme.focus : row.hot ? Kit.SgTheme.ctlHoverBorder : Kit.SgTheme.ctlBorder
+      Kit.SolidEdge { force: true; shown: row.armed; edgeColor: "transparent"; rimColor: Kit.SgTheme.ctlTop }
+    }
 
     MouseArea {
       id: rowMouse
@@ -950,14 +861,11 @@ Panel {
       hoverEnabled: true
       acceptedButtons: Qt.LeftButton | Qt.RightButton
       cursorShape: row.dev ? Qt.PointingHandCursor : Qt.ArrowCursor
-
       onContainsMouseChanged: if (containsMouse) {
-        root.cursorActive = true
         root.focusSection = row.sectionName
         root.selectedIndex = row.rowIndex
         root.actionFocused = false
       }
-
       onClicked: function(mouse) {
         var dev = root.deviceFor(row)
         if (!dev) return
@@ -970,90 +878,174 @@ Panel {
         else root.connectDevice(dev)
       }
     }
+    Kit.SgTooltip { visible: row.actionTooltip !== "" && rowMouse.containsMouse; text: row.actionTooltip }
 
-    PanelToolTip {
-      visible: row.actionTooltip !== "" && rowMouse.containsMouse && !root.actionFocused
-      text: row.actionTooltip
-      fontFamily: root.bar.fontFamily
-    }
-
-    Item {
-      id: rowContent
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.verticalCenter: parent.verticalCenter
-      anchors.leftMargin: Style.space(10)
-      anchors.rightMargin: Style.space(10)
-      implicitHeight: Math.max(deviceIcon.implicitHeight, info.implicitHeight, forgetBtn.implicitHeight)
-
+    Row {
+      x: row.armed ? 8 : 9
+      width: parent.width - 2 * x
+      height: parent.height
+      spacing: 10
+      Kit.SgIcon {
+        anchors.verticalCenter: parent.verticalCenter
+        size: 16
+        path: root.deviceIconPath(row.dev)
+        color: row.armed || row.hot ? Kit.SgTheme.text : Kit.SgTheme.muted
+      }
       Text {
-        id: deviceIcon
+        anchors.verticalCenter: parent.verticalCenter
+        width: parent.width - 16 - 10 - tail.width - 10
+        text: root.deviceLabel(row.dev) || "Device"
         textFormat: Text.PlainText
-        text: row.isConnected ? "󰂱" : "󰂯"
-        color: row.statusColor
-        font.family: root.bar.fontFamily
-        font.pixelSize: Style.font.heading
-        anchors.left: parent.left
-        anchors.verticalCenter: parent.verticalCenter
+        elide: Text.ElideRight
+        color: row.armed || row.hot ? Kit.SgTheme.text : Kit.SgTheme.textSoft
+        font.family: Kit.SgTheme.font
+        font.pixelSize: 13
+        font.weight: Font.Medium
       }
-
-      Column {
-        id: info
-        spacing: Style.space(1)
-        anchors.left: deviceIcon.right
-        anchors.leftMargin: Style.space(10)
-        anchors.right: forgetBtn.visible ? forgetBtn.left : parent.right
-        anchors.rightMargin: forgetBtn.visible ? Style.space(8) : 0
+      Row {
+        id: tail
         anchors.verticalCenter: parent.verticalCenter
-
+        spacing: 10
         Text {
-          textFormat: Text.PlainText
-          text: root.deviceLabel(row.dev) || "Device"
-          color: root.bar.foreground
-          font.family: root.bar.fontFamily
-          font.pixelSize: Style.font.body
-          elide: Text.ElideRight
-          width: parent.width
-        }
-        Text {
-          textFormat: Text.PlainText
-          visible: row.statusText !== ""
+          visible: text !== "" && !row.showForgetButton
+          anchors.verticalCenter: parent.verticalCenter
           text: row.statusText
-          color: row.statusColor
-          font.family: root.bar.fontFamily
-          font.pixelSize: Style.font.caption
-          elide: Text.ElideRight
-          width: parent.width
+          textFormat: Text.PlainText
+          color: Kit.SgTheme.faint
+          font.family: Kit.SgTheme.font
+          font.pixelSize: 12
         }
-      }
-
-      PanelActionButton {
-        id: forgetBtn
-        anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
-        visible: row.showForgetButton
-        iconText: "󰅙"
-        tooltipText: "Forget"
-        foreground: root.bar.foreground
-        hoverColor: root.bar.foreground
-        fontFamily: root.bar.fontFamily
-        hasCursor: row.rowSelected && root.actionFocused
-        onHovered: function(isHovered) {
-          if (!isHovered) {
-            if (rowMouse.containsMouse) root.actionFocused = false
-            return
+        Kit.SgIcon {
+          visible: row.isConnected && !!row.dev && row.dev.batteryAvailable && !row.showForgetButton
+          anchors.verticalCenter: parent.verticalCenter
+          size: 16
+          path: "M5,7.5h11a2.5,2.5 0 0 1 2.5,2.5v4a2.5,2.5 0 0 1 -2.5,2.5h-11a2.5,2.5 0 0 1 -2.5,-2.5v-4a2.5,2.5 0 0 1 2.5,-2.5zM21.5 11v2M6 10.5v3M9 10.5v3M12 10.5v3"
+          color: Kit.SgTheme.muted
+        }
+        Text {
+          visible: row.isConnected && !!row.dev && row.dev.batteryAvailable && !row.showForgetButton
+          anchors.verticalCenter: parent.verticalCenter
+          width: 30
+          horizontalAlignment: Text.AlignRight
+          text: row.dev ? Math.round(row.dev.battery * 100) + "%" : ""
+          textFormat: Text.PlainText
+          color: Kit.SgTheme.muted
+          font.family: Kit.SgTheme.mono
+          font.pixelSize: 11
+        }
+        Item {
+          visible: row.showForgetButton
+          width: 14
+          height: 14
+          anchors.verticalCenter: parent.verticalCenter
+          Kit.SgIcon {
+            size: 14
+            name: "close"
+            color: forgetMouse.containsMouse || (row.rowSelected && root.actionFocused) ? Kit.SgTheme.danger : Kit.SgTheme.faint
           }
-          root.cursorActive = true
-          root.focusSection = row.sectionName
-          root.selectedIndex = row.rowIndex
-          root.actionFocused = true
-        }
-        onClicked: {
-          var dev = root.deviceFor(row)
-          if (!dev) return
-          root.forgetDevice(dev)
+          MouseArea {
+            id: forgetMouse
+            anchors.fill: parent
+            anchors.margins: -6
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onContainsMouseChanged: if (containsMouse) {
+              root.focusSection = row.sectionName
+              root.selectedIndex = row.rowIndex
+              root.actionFocused = true
+            }
+            onClicked: {
+              var dev = root.deviceFor(row)
+              if (dev) root.forgetDevice(dev)
+            }
+          }
+          Kit.SgTooltip { visible: forgetMouse.containsMouse; text: "Forget" }
         }
       }
+    }
+  }
+
+  // A 34px footer row (Paper Q1 "Pair new device", "Scanning for devices…").
+  component FooterRow: Item {
+    id: fr
+    property string iconPath: ""
+    property string trackPath: ""
+    property string label: ""
+    property string meta: ""
+    property bool quiet: false
+    property bool interactive: true
+    property string tooltip: ""
+    signal clicked()
+    readonly property bool hot: interactive && frMouse.containsMouse
+    height: 34
+    Rectangle {
+      anchors.fill: parent
+      radius: Kit.SgTheme.radius
+      color: fr.hot ? Kit.SgTheme.ghostHover : "transparent"
+    }
+    Row {
+      x: 9
+      width: parent.width - 18
+      height: parent.height
+      spacing: 10
+      Item {
+        width: 16
+        height: 16
+        anchors.verticalCenter: parent.verticalCenter
+        Kit.SgIcon {
+          visible: fr.trackPath !== ""
+          size: 16
+          path: fr.trackPath
+          color: Kit.SgTheme.light ? Qt.rgba(0.16, 0.18, 0.22, 0.18) : "#4a4a4a"
+        }
+        Kit.SgIcon { size: 16; path: fr.iconPath; color: fr.hot ? Kit.SgTheme.text : Kit.SgTheme.muted }
+      }
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        width: parent.width - 26 - (metaText.visible ? metaText.width + 10 : 0)
+        text: fr.label
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        color: fr.quiet ? Kit.SgTheme.faint : fr.hot ? Kit.SgTheme.text : Kit.SgTheme.textSoft
+        font.family: Kit.SgTheme.font
+        font.pixelSize: 13
+        font.weight: fr.quiet ? Font.Normal : Font.Medium
+      }
+      Text {
+        id: metaText
+        visible: fr.meta !== ""
+        anchors.verticalCenter: parent.verticalCenter
+        text: fr.meta
+        textFormat: Text.PlainText
+        color: Kit.SgTheme.faint
+        font.family: Kit.SgTheme.mono
+        font.pixelSize: 11
+      }
+    }
+    MouseArea {
+      id: frMouse
+      anchors.fill: parent
+      enabled: fr.interactive
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: fr.clicked()
+    }
+    Kit.SgTooltip { visible: fr.tooltip !== "" && frMouse.containsMouse; text: fr.tooltip }
+  }
+
+  // A section label over a list (Paper Q1): 12 medium, 8 in, 6 below.
+  component SectionLabel: Item {
+    property alias text: sl.text
+    width: parent ? parent.width : 0
+    height: 22
+    Text {
+      id: sl
+      x: 8
+      textFormat: Text.PlainText
+      color: Kit.SgTheme.faint
+      font.family: Kit.SgTheme.font
+      font.pixelSize: 12
+      font.weight: Font.Medium
     }
   }
 }

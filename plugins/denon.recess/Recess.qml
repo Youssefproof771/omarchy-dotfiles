@@ -1,3 +1,4 @@
+import "../denon.bar/panels" as Geometry
 import "../denon.bar/panels" as Motion
 import QtQuick
 import QtQuick.Effects
@@ -19,8 +20,13 @@ Panel {
   moduleName: "denon.recess"
   ipcTarget: "denon.recess"
   manageIpc: false
-  implicitWidth: icon.implicitWidth
-  implicitHeight: icon.implicitHeight
+  implicitWidth: retired ? 0 : icon.implicitWidth
+  implicitHeight: retired ? 0 : icon.implicitHeight
+  // Retired (Solid Glass build-out, Package 2a): Settings > Windows > Depth
+  // covers this drawer. Opening it opens that page instead; the bar icon is
+  // hidden. Set to false to bring the drawer back; nothing below was removed.
+  readonly property bool retired: true
+  function openSettings() { Quickshell.execDetached(["omarchy-shell", "denon.settings", "page", "windows/depth"]) }
   readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
   readonly property color accent: Commons.Color.accent
   readonly property string family: bar ? bar.fontFamily : Style.font.family
@@ -139,11 +145,11 @@ Panel {
   }
 
   Component.onCompleted: refresh()
-  onOpenedChanged: if (opened) { openCount++; profile = theme; draft = {}; refresh() }
+  onOpenedChanged: if (opened && retired) { Qt.callLater(root.close); openSettings() } else if (opened) { openCount++; profile = theme; draft = {}; refresh() }
 
   IpcHandler {
     target: "denon.recess"
-    function open(): void { root.open(); root.refresh() }
+    function open(): void { if (root.retired) root.openSettings(); else { root.open(); root.refresh() } }
     function close(): void { root.close() }
     function state(): string { return JSON.stringify({values: root.values, theme: root.theme, profile: root.profile, details: root.details, loaded: root.loaded, message: root.message, busy: root.busy}) }
     function setProfile(name: string): void { root.profile = name === "light" ? "light" : "dark" }
@@ -166,6 +172,7 @@ Panel {
   }
   BarIconButton {
     id: icon
+    visible: !root.retired
     anchors.fill: parent
     bar: root.bar
     text: "▣"
@@ -178,7 +185,7 @@ Panel {
     anchorItem: icon
     owner: root
     bar: root.bar
-    open: root.opened
+    open: root.opened && !root.retired
     focusTarget: keyboard
     contentWidth: popup.fittedContentWidth(Style.space(380))
     contentHeight: popup.fittedContentHeight(content.implicitHeight, Style.space(760))
@@ -221,7 +228,7 @@ Panel {
             id: toggle
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            width: Style.space(38); height: Style.space(22); radius: height / 2
+            width: Style.space(38); height: Style.space(22); radius: Geometry.DesktopShape.control(height / 2)
             color: root.values.enabled ? root.accent : root.alphaOf(root.fg, 0.16)
             border.width: root.selectedRow === 0 ? 2 : 0
             border.color: root.alphaOf(root.fg, 0.7)
@@ -267,7 +274,7 @@ Panel {
         ClippingRectangle {
           width: parent.width
           height: Style.space(132)
-          radius: Style.space(12)
+          radius: Geometry.DesktopShape.panel(Style.space(12))
           color: root.alphaOf(root.fg, 0.06)
           Image {
             anchors.fill: parent
@@ -280,7 +287,7 @@ Panel {
           MiniWindow {
             anchors.centerIn: parent
             width: parent.width * 0.62; height: parent.height * 0.66
-            radius: Style.space(12)
+            radius: Geometry.DesktopShape.panel(Style.space(12))
             look: root.values.enabled ? root.effective : ({win_depth: 0, win_soft: 2, win_light: 0, win_lip: 0})
             lightMode: root.profile === "light"
             base: root.profile === root.theme ? Commons.Color.background : (root.profile === "light" ? "#F4F0E8" : "#1E1A1B")
@@ -313,7 +320,7 @@ Panel {
               spacing: Style.space(7)
               Rectangle {
                 width: parent.width; height: Style.space(70)
-                radius: Style.space(12)
+                radius: Geometry.DesktopShape.panel(Style.space(12))
                 color: "transparent"
                 border.width: swatch.selected ? 2 : 1
                 border.color: swatch.selected ? root.accent : root.alphaOf(root.fg, swatch.hovered || (root.selectedRow === 2 && swatch.selected) ? 0.35 : 0.1)
@@ -332,7 +339,7 @@ Panel {
                         MiniWindow {
                           anchors.centerIn: parent
                           width: parent.width * 0.62; height: parent.height * 0.66
-                          radius: Style.space(6)
+                          radius: Geometry.DesktopShape.control(Style.space(6))
                           scale: 1
                           softScale: 0.5
                           look: root.looks[swatch.modelData.id] ? root.looks[swatch.modelData.id][parent.modelData] : ({})
@@ -369,7 +376,7 @@ Panel {
         Rectangle {
           width: parent.width
           height: intensityCol.implicitHeight + Style.space(28)
-          radius: Style.space(14)
+          radius: Geometry.DesktopShape.panel(Style.space(14))
           color: root.alphaOf(root.fg, 0.05)
           border.width: root.selectedRow === 3 ? 1 : 0
           border.color: root.alphaOf(root.fg, 0.25)
@@ -677,7 +684,7 @@ Panel {
       Rectangle {
         id: channel
         anchors.verticalCenter: parent.verticalCenter
-        width: parent.width; height: Style.space(14); radius: height / 2
+        width: parent.width; height: Style.space(14); radius: Geometry.DesktopShape.control(height / 2)
         color: Qt.rgba(0, 0, 0, 0.22 + 0.16 * g.progress)
         Behavior on color { ColorAnimation { duration: 120 } }
         // The cut: a top shadow that deepens with the value…
@@ -699,7 +706,7 @@ Panel {
           x: Style.space(4)
           anchors.verticalCenter: parent.verticalCenter
           width: Math.max(height, (parent.width - Style.space(8)) * g.progress)
-          height: Style.space(6); radius: height / 2
+          height: Style.space(6); radius: Geometry.DesktopShape.control(height / 2)
           gradient: Gradient {
             orientation: Gradient.Horizontal
             GradientStop { position: 0; color: root.alphaOf(root.accent, 0.35) }
@@ -801,7 +808,7 @@ Panel {
       Rectangle {
         id: track
         anchors.verticalCenter: parent.verticalCenter
-        width: parent.width; height: Style.space(6); radius: height / 2
+        width: parent.width; height: Style.space(6); radius: Geometry.DesktopShape.control(height / 2)
         color: root.alphaOf(root.fg, mouse.containsMouse || sl.dragging ? 0.16 : 0.1)
         Rectangle {
           width: Math.max(track.height, track.width * sl.progress); height: parent.height; radius: parent.radius

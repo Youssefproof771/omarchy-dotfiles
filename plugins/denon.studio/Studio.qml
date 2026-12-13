@@ -1,4 +1,7 @@
+import "../denon.bar/panels" as Geometry
 import "../denon.bar/panels" as Motion
+import "../denon.bar/panels/RailPresets.js" as RailPresets
+import Quickshell.Widgets
 import QtQuick
 import QtQuick.Shapes
 import Quickshell
@@ -8,12 +11,9 @@ import qs.Ui
 import qs.Commons
 import qs.Commons as Commons
 
-// Studio (Pebble Shell, Paper "C · Side nav"). One drawer for the look of the
-// desktop with every setting of each tool: Glass, Depth, Tricky Tiles and
-// Display down the left, the chosen tool's full controls on the right, in the
-// sleek "Tide" card language. Every change goes straight to that tool's own
-// helper (the same CLI its own panel uses), so the tools stay the source of
-// truth; their own panels still open over IPC and stay tucked off the rail.
+// Studio draws the rail, Glass, Depth and display controls in one drawer.
+// Each section uses its own helper. Shape opens the shared Settings editor.
+// Tricky Tiles is available if its separate plugin is installed.
 Panel {
   id: root
   moduleName: "denon.studio"
@@ -40,12 +40,32 @@ Panel {
 
   // ---------------------------------------------------------------- state
   property string page: "glass"
+  property bool tilesAvailable: false
+  FileView {
+    path: root.tilesHelper
+    printErrors: false
+    watchChanges: true
+    onFileChanged: reload()
+    onLoaded: {
+      root.tilesAvailable = true
+      if (root.opened && !tilesRead.running) tilesRead.running = true
+    }
+    onLoadFailed: {
+      root.tilesAvailable = false
+      if (root.page === "tiles") root.page = "glass"
+    }
+  }
   readonly property var pages: [
     { id: "glass", label: "Glass", glyph: "󰂵" },
+    { id: "shape", label: "Shape", glyph: "󰕰" },
     { id: "depth", label: "Depth", glyph: "󰆧" },
     { id: "tiles", label: "Tricky Tiles", glyph: "󰕮" },
-    { id: "display", label: "Display", glyph: "󰍹" }
-  ]
+    { id: "display", label: "Display", glyph: "󰍹" },
+    { id: "rail", label: "Rail", glyph: "󰆾" }
+  ].filter(function(p) { return p.id !== "tiles" || root.tilesAvailable })
+  readonly property bool showGlass: page === "glass"
+  readonly property bool showDepth: page === "depth"
+  function openSettings(route) { root.close(); Quickshell.execDetached(["omarchy-shell", "denon.settings", "page", route]) }
 
   property var glass: ({})
   property var glassPresets: []
@@ -70,16 +90,49 @@ Panel {
 
   onOpenedChanged: if (opened) refresh()
 
+  // ---------------------------------------------------------------- rail motion
+  // ~/.config/omarchy/rail-motion.json, read live by denon.shell.
+  readonly property string railPath: home + "/.config/omarchy/rail-motion.json"
+  property var rail: RailPresets.resolve({})
+  readonly property var railPresetList: RailPresets.order.map(function(id) { return { id: id, label: RailPresets.presets[id].label } })
+  readonly property string railLabel: rail.preset === "custom" ? "Custom" : (RailPresets.presets[rail.preset] || { label: "Liquid" }).label
+  readonly property string railSub: rail.preset === "custom" ? "Your own mix" : (RailPresets.presets[rail.preset] || { sub: "" }).sub
+  FileView {
+    path: root.railPath
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: { try { root.rail = RailPresets.resolve(JSON.parse(text())) } catch (e) {} }
+  }
+  function railSave(next) {
+    rail = next
+    write(["/usr/bin/python3", "-c", "import os,sys;p=sys.argv[1];t=p+'.tmp';open(t,'w').write(sys.argv[2]+'\\n');os.replace(t,p)", railPath, JSON.stringify(next, null, 2)])
+  }
+  function railPick(id) { railSave(RailPresets.forPreset(id)) }
+  function railSet(key, value) {
+    var r = Object.assign({}, rail); r[key] = value; r.preset = "custom"
+    railSave(r)
+  }
+  function railPreview() {
+    root.close()
+    Quickshell.execDetached(["sh", "-c", "sleep 0.35; omarchy-shell denon.shell.rail preview"])
+  }
+
   // `omarchy-shell denon.studio.page show depth` opens Studio on a page.
   IpcHandler {
     target: "denon.studio.page"
-    function show(name: string): void { root.page = name; root.open() }
+    function show(name: string): void {
+      if (!root.pages.some(function(p) { return p.id === name })) return
+      if (name === "shape") { root.openSettings("windows/shape"); return }
+      root.page = name
+      root.open()
+    }
   }
 
   function refresh() {
     if (!glassRead.running) glassRead.running = true
     if (!depthRead.running) depthRead.running = true
-    if (!tilesRead.running) tilesRead.running = true
+    if (tilesAvailable && !tilesRead.running) tilesRead.running = true
     if (!displayRead.running) displayRead.running = true
   }
   function parse(text) { try { return JSON.parse(text) } catch (e) { return {} } }
@@ -188,7 +241,7 @@ Panel {
     anchors.fill: parent
     bar: root.bar
     text: "󰫢"
-    tooltipText: "Studio · Glass, Depth, Tricky Tiles, Display"
+    tooltipText: "Studio · Glass, Shape, Depth, Tricky Tiles, Display"
     onPressed: if (!Motion.PanelMotion.commitHover(root)) root.toggle()
   }
 
@@ -219,7 +272,7 @@ Panel {
     id: sw
     property bool on: false
     signal toggled(bool next)
-    width: Style.space(36); height: Style.space(22); radius: height / 2
+    width: Style.space(36); height: Style.space(22); radius: Geometry.DesktopShape.control(height / 2)
     color: on ? root.accent : root.hair
     Behavior on color { ColorAnimation { duration: 160 } }
     Rectangle {
@@ -387,7 +440,7 @@ Panel {
         readonly property bool chosen: chips.current === modelData.id
         width: chipText.implicitWidth + Style.space(22)
         height: Style.space(28)
-        radius: height / 2
+        radius: Geometry.DesktopShape.control(height / 2)
         color: chosen ? root.accent : chipMouse.containsMouse ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.14) : root.wash
         Behavior on color { ColorAnimation { duration: 140 } }
         Text {
@@ -440,12 +493,33 @@ Panel {
         leftPadding: Style.space(12)
         rightPadding: Style.space(12)
         spacing: Style.space(4)
-        Text {
-          text: "Studio"
-          leftPadding: Style.space(10)
-          bottomPadding: Style.space(14)
-          color: root.fg; font.family: root.family; font.pixelSize: Style.space(20); font.weight: Font.Light
-          renderType: Text.NativeRendering
+        Item {
+          width: nav.width - nav.leftPadding - nav.rightPadding
+          implicitHeight: Math.max(heading.implicitHeight, settingsButton.visible ? settingsButton.implicitHeight : 0) + Style.space(14)
+          Text {
+            id: heading
+            text: "Studio"
+            leftPadding: Style.space(10)
+            color: root.fg; font.family: root.family; font.pixelSize: Style.space(20); font.weight: Font.Light
+            renderType: Text.NativeRendering
+          }
+          Button {
+            id: settingsButton
+            anchors.right: parent.right
+            anchors.verticalCenter: heading.verticalCenter
+            text: "Settings ↗"
+            fontFamily: root.family
+            fontSize: Style.space(12)
+            foreground: root.accent
+            horizontalPadding: Style.space(5)
+            verticalPadding: Style.space(3)
+            radius: Geometry.DesktopShape.control(Style.space(8))
+            focusable: true
+            Accessible.role: Accessible.Button
+            Accessible.name: "Open Settings"
+            Accessible.onPressAction: clicked()
+            onClicked: root.openFull("denon.settings")
+          }
         }
         Repeater {
           model: root.pages
@@ -454,7 +528,7 @@ Panel {
             readonly property bool chosen: root.page === modelData.id
             width: nav.width - nav.leftPadding - nav.rightPadding
             height: Style.space(36)
-            radius: Style.space(10)
+            radius: Geometry.DesktopShape.control(Style.space(10))
             color: chosen ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.12) : navMouse.containsMouse ? root.wash : "transparent"
             Behavior on color { ColorAnimation { duration: 140 } }
             Row {
@@ -470,7 +544,10 @@ Panel {
                 renderType: Text.NativeRendering
               }
             }
-            MouseArea { id: navMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.page = modelData.id }
+            MouseArea { id: navMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: {
+                if (modelData.id === "shape") root.openSettings("windows/shape")
+                else root.page = modelData.id
+              } }
           }
         }
       }
@@ -493,34 +570,51 @@ Panel {
           width: detailFlick.width - Style.space(52)
           spacing: Style.space(12)
 
+          // Keyboard navigation can select Shape without launching another
+          // window. A click or the Shape IPC route opens the editor directly.
+          Column {
+            visible: root.page === "shape"
+            width: parent.width
+            spacing: Style.space(14)
+            PageHead {
+              title: "Shape"
+              sub: "Window, rail, panel and control corners"
+              hasSwitch: false
+            }
+            Geometry.SgButton {
+              text: "Open Shape settings"
+              onClicked: root.openSettings("windows/shape")
+            }
+          }
+
           // ================= Glass
           PageHead {
-            visible: root.page === "glass"
+            visible: root.showGlass
             title: "Glass"
             sub: root.glass.enabled === false ? "Off · windows are solid"
               : (root.glassPresets.filter(function(p) { return p.id === root.glassPreset })[0] || { name: "Custom" }).name + " · applied"
             on: root.glass.enabled !== false
             onToggled: function(next) { root.glassSet("enabled", next) }
           }
-          Section { visible: root.page === "glass"; text: "Presets" }
+          Section { visible: root.showGlass; text: "Presets" }
           Chips {
-            visible: root.page === "glass"
+            visible: root.showGlass
             options: root.glassPresets.map(function(p) { return { id: p.id, label: p.name } })
             current: root.glassPreset
             onPicked: function(id) { root.glassUsePreset(id) }
           }
-          Section { visible: root.page === "glass"; text: "Windows" }
-          Fader { visible: root.page === "glass"; label: "Focused apps"; from: 0.4; to: 1; value: Number(root.glass.active || 1); onCommitted: function(v) { root.glassSet("active", v.toFixed(2)) } }
-          Fader { visible: root.page === "glass"; label: "Unfocused apps"; from: 0.4; to: 1; value: Number(root.glass.inactive || 1); onCommitted: function(v) { root.glassSet("inactive", v.toFixed(2)) } }
-          Fader { visible: root.page === "glass"; label: "Focused browser"; from: 0.4; to: 1; value: Number(root.glass.browser_active || 1); onCommitted: function(v) { root.glassSet("browser_active", v.toFixed(2)) } }
-          Fader { visible: root.page === "glass"; label: "Unfocused browser"; from: 0.4; to: 1; value: Number(root.glass.browser_inactive || 1); onCommitted: function(v) { root.glassSet("browser_inactive", v.toFixed(2)) } }
-          Section { visible: root.page === "glass"; text: "Texture" }
-          Fader { visible: root.page === "glass"; label: "Blur"; from: 1; to: 12; step: 1; factor: 1; unit: "px"; tint: root.warm; value: Number(root.glass.size || 6); onCommitted: function(v) { root.glassSet("size", Math.round(v)) } }
-          Fader { visible: root.page === "glass"; label: "Vibrancy"; from: 0; to: 0.5; tint: root.warm; value: Number(root.glass.vibrancy || 0); onCommitted: function(v) { root.glassSet("vibrancy", v.toFixed(2)) } }
-          Fader { visible: root.page === "glass"; label: "Contrast"; from: 0.5; to: 1.5; factor: 1; decimals: 2; unit: "×"; tint: root.warm; value: Number(root.glass.contrast || 1); onCommitted: function(v) { root.glassSet("contrast", v.toFixed(2)) } }
-          Fader { visible: root.page === "glass"; label: "Brightness"; from: 0.6; to: 1.2; factor: 1; decimals: 2; unit: "×"; tint: root.warm; value: Number(root.glass.brightness || 1); onCommitted: function(v) { root.glassSet("brightness", v.toFixed(2)) } }
+          Section { visible: root.showGlass; text: "Windows" }
+          Fader { visible: root.showGlass; label: "Focused apps"; from: 0.4; to: 1; value: Number(root.glass.active || 1); onCommitted: function(v) { root.glassSet("active", v.toFixed(2)) } }
+          Fader { visible: root.showGlass; label: "Unfocused apps"; from: 0.4; to: 1; value: Number(root.glass.inactive || 1); onCommitted: function(v) { root.glassSet("inactive", v.toFixed(2)) } }
+          Fader { visible: root.showGlass; label: "Focused browser"; from: 0.4; to: 1; value: Number(root.glass.browser_active || 1); onCommitted: function(v) { root.glassSet("browser_active", v.toFixed(2)) } }
+          Fader { visible: root.showGlass; label: "Unfocused browser"; from: 0.4; to: 1; value: Number(root.glass.browser_inactive || 1); onCommitted: function(v) { root.glassSet("browser_inactive", v.toFixed(2)) } }
+          Section { visible: root.showGlass; text: "Texture" }
+          Fader { visible: root.showGlass; label: "Blur"; from: 1; to: 12; step: 1; factor: 1; unit: "px"; tint: root.warm; value: Number(root.glass.size || 6); onCommitted: function(v) { root.glassSet("size", Math.round(v)) } }
+          Fader { visible: root.showGlass; label: "Vibrancy"; from: 0; to: 0.5; tint: root.warm; value: Number(root.glass.vibrancy || 0); onCommitted: function(v) { root.glassSet("vibrancy", v.toFixed(2)) } }
+          Fader { visible: root.showGlass; label: "Contrast"; from: 0.5; to: 1.5; factor: 1; decimals: 2; unit: "×"; tint: root.warm; value: Number(root.glass.contrast || 1); onCommitted: function(v) { root.glassSet("contrast", v.toFixed(2)) } }
+          Fader { visible: root.showGlass; label: "Brightness"; from: 0.6; to: 1.2; factor: 1; decimals: 2; unit: "×"; tint: root.warm; value: Number(root.glass.brightness || 1); onCommitted: function(v) { root.glassSet("brightness", v.toFixed(2)) } }
           ToggleRow {
-            visible: root.page === "glass"
+            visible: root.showGlass
             label: "Keep light themes readable"
             sub: "On light themes, windows stay nearly solid whatever the sliders say."
             on: root.glass.light_readable !== false
@@ -529,21 +623,21 @@ Panel {
 
           // ================= Depth
           PageHead {
-            visible: root.page === "depth"
+            visible: root.showDepth
             title: "Depth"
             sub: root.depth.enabled === false ? "Off · windows sit flat" : root.depthRaised ? "Windows raised off the screen" : "Windows pressed into the screen"
             on: root.depth.enabled !== false
             onToggled: function(next) { if (next) root.depthMode(root.depthRaised ? "raised" : "recessed"); else root.depthMode("flat") }
           }
           Choice {
-            visible: root.page === "depth"
+            visible: root.showDepth
             label: "Style"
             options: [{ id: "recessed", label: "Recessed" }, { id: "raised", label: "Raised" }]
             current: root.depthRaised ? "raised" : "recessed"
             onPicked: function(id) { root.depthMode(id) }
           }
           Row {
-            visible: root.page === "depth"
+            visible: root.showDepth
             width: parent.width
             spacing: Style.space(8)
             Repeater {
@@ -554,7 +648,7 @@ Panel {
                 readonly property bool chosen: root.depthProf.look === modelData.id
                 width: (detail.width - Style.space(16)) / 3
                 height: Style.space(86)
-                radius: Style.space(14)
+                radius: Geometry.DesktopShape.panel(Style.space(14))
                 color: lookMouse.containsMouse ? root.wash : "transparent"
                 border.width: chosen ? 1.5 : 0
                 border.color: root.accent
@@ -562,7 +656,7 @@ Panel {
                   id: swatch
                   anchors.horizontalCenter: parent.horizontalCenter
                   y: Style.space(12)
-                  width: Style.space(58); height: Style.space(38); radius: Style.space(9)
+                  width: Style.space(58); height: Style.space(38); radius: Geometry.DesktopShape.control(Style.space(9))
                   color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.10)
                   // Raised looks lift more with each step; recessed sink more.
                   Rectangle {
@@ -587,7 +681,7 @@ Panel {
             }
           }
           Fader {
-            visible: root.page === "depth"
+            visible: root.showDepth
             label: "Intensity"
             from: 0; to: 100; step: 1; factor: 1; unit: ""
             tint: root.warm
@@ -596,17 +690,17 @@ Panel {
             onCommitted: function(v) { root.depthSet("intensity", Math.round(v), true) }
           }
           Choice {
-            visible: root.page === "depth"
+            visible: root.showDepth
             label: "Tuning for"
             options: [{ id: "light", label: "Light themes" }, { id: "dark", label: "Dark themes" }]
             current: root.profile
             onPicked: function(id) { root.depthProfile = id }
           }
-          Section { visible: root.page === "depth"; text: root.depthProf.look === "custom" ? "Details · custom" : "Details" }
-          Fader { visible: root.page === "depth"; label: root.depthRaised ? "Height" : "Depth"; value: Number(root.depthProf.win_depth || 0); onCommitted: function(v) { root.depthSet("win_depth", v.toFixed(2), true) } }
-          Fader { visible: root.page === "depth"; label: root.depthRaised ? "Shadow softness" : "Softness"; from: 2; to: 30; step: 1; factor: 1; unit: "px"; value: Number(root.depthProf.win_soft || 10); onCommitted: function(v) { root.depthSet("win_soft", Math.round(v), true) } }
-          Fader { visible: root.page === "depth"; label: "Light from above"; value: Number(root.depthProf.win_light || 0); onCommitted: function(v) { root.depthSet("win_light", v.toFixed(2), true) } }
-          Fader { visible: root.page === "depth"; label: root.depthRaised ? "Top sheen" : "Lower highlight"; value: Number(root.depthProf.win_lip || 0); onCommitted: function(v) { root.depthSet("win_lip", v.toFixed(2), true) } }
+          Section { visible: root.showDepth; text: root.depthProf.look === "custom" ? "Details · custom" : "Details" }
+          Fader { visible: root.showDepth; label: root.depthRaised ? "Height" : "Depth"; value: Number(root.depthProf.win_depth || 0); onCommitted: function(v) { root.depthSet("win_depth", v.toFixed(2), true) } }
+          Fader { visible: root.showDepth; label: root.depthRaised ? "Shadow softness" : "Softness"; from: 2; to: 30; step: 1; factor: 1; unit: "px"; value: Number(root.depthProf.win_soft || 10); onCommitted: function(v) { root.depthSet("win_soft", Math.round(v), true) } }
+          Fader { visible: root.showDepth; label: "Light from above"; value: Number(root.depthProf.win_light || 0); onCommitted: function(v) { root.depthSet("win_light", v.toFixed(2), true) } }
+          Fader { visible: root.showDepth; label: root.depthRaised ? "Top sheen" : "Lower highlight"; value: Number(root.depthProf.win_lip || 0); onCommitted: function(v) { root.depthSet("win_lip", v.toFixed(2), true) } }
 
           // ================= Tricky Tiles
           PageHead {
@@ -687,6 +781,133 @@ Panel {
             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.openFull("io.github.denonmaryland.tricky-tiles") }
           }
 
+          // ================= Rail
+          PageHead {
+            visible: root.page === "rail"
+            title: "Rail"
+            sub: root.railLabel + " · " + root.railSub
+            hasSwitch: false
+          }
+          // A miniature screen with the rail hopping edge to edge, run by the
+          // same physics and shader as the real one.
+          ClippingRectangle {
+            id: railStage
+            visible: root.page === "rail"
+            width: parent.width
+            height: Math.round(width * 0.6)
+            radius: Geometry.DesktopShape.panel(Style.space(14))
+            color: root.wash
+            readonly property bool running: root.opened && root.page === "rail" && !Style.reduceMotion
+            readonly property var edges: ["left", "top", "right", "bottom"]
+            property int edgeIndex: 0
+            Image {
+              anchors.fill: parent
+              source: root.opened && root.page === "rail" ? "file://" + root.home + "/.local/state/omarchy/current/background" : ""
+              sourceSize.width: 520
+              fillMode: Image.PreserveAspectCrop
+              asynchronous: true
+            }
+            // A tiny stand-in bar (left edge) for the miniature to carry.
+            Rectangle {
+              id: miniBar
+              width: miniRail.rail
+              height: railStage.height
+              color: Motion.PanelMotion.bar && Motion.PanelMotion.bar.shellSurface !== undefined ? Motion.PanelMotion.bar.shellSurface : Qt.rgba(0, 0, 0, 0.5)
+              Column {
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: Math.round(parent.height * 0.08)
+                spacing: Math.max(2, Math.round(parent.width * 0.3))
+                Repeater {
+                  model: 3
+                  Rectangle { width: Math.max(3, Math.round(miniBar.width * 0.5)); height: width; radius: width / 2; color: index === 2 ? root.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.7) }
+                }
+              }
+              Rectangle {
+                anchors.centerIn: parent
+                width: Math.max(2, Math.round(miniBar.width * 0.25)); height: width * 3; radius: width / 2
+                color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.7)
+              }
+              Column {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: Math.round(parent.height * 0.08)
+                spacing: Math.max(2, Math.round(parent.width * 0.3))
+                Repeater {
+                  model: 4
+                  Rectangle { width: Math.max(2, Math.round(miniBar.width * 0.35)); height: width; radius: width / 2; color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.6) }
+                }
+              }
+            }
+            ShaderEffectSource { id: miniSnap; sourceItem: miniBar; hideSource: true; visible: false; live: true }
+            Motion.RailBody {
+              id: miniRail
+              screenW: railStage.width
+              screenH: railStage.height
+              unit: railStage.width / 1536
+              frame: Math.max(2, Math.round(10 * unit))
+              rail: Math.max(6, Math.round(44 * unit))
+              settings: root.rail
+              onLanded: function(edge) { miniRest.restart() }
+            }
+            Motion.RailSurface {
+              anchors.fill: parent
+              visible: miniRail.active
+              body: miniRail
+              textureItem: miniSnap
+              fillColor: miniBar.color
+              filmTint: root.accent
+              cornerRadius: Math.max(3, 30 * miniRail.unit)
+            }
+            // Left edge to right edge and back, round the top or the bottom.
+            property bool goRight: true
+            function hop() {
+              if (!running) return
+              miniRail.lift("left")
+              if (root.rail.preset === "snap") { miniRail.mode = "rest"; return }
+              var to = goRight ? "right" : "left"
+              if (!goRight) { miniRail.lift("left"); miniRail.center = miniRail.edgeCenter("right"); miniRail.target = miniRail.center; miniRail.fromEdge = "left" }
+              goRight = !goRight
+              miniRail.grab(miniRail.center)
+              miniRail.follow(miniRail.edgeCenter(to) + 0.001)
+              miniLand.to = to
+              miniLand.restart()
+            }
+            Timer { id: miniLand; property string to: "right"; interval: 1400; onTriggered: miniRail.land(to) }
+            Timer { id: miniRest; interval: 1000; onTriggered: railStage.hop() }
+            onRunningChanged: if (running) Qt.callLater(hop); else { miniLand.stop(); miniRest.stop(); miniRail.stop() }
+            Connections {
+              target: root
+              function onRailChanged() { if (railStage.running) { miniLand.stop(); miniRest.stop(); railStage.hop() } }
+            }
+          }
+          Section { visible: root.page === "rail"; text: "Feel" }
+          Chips {
+            visible: root.page === "rail"
+            options: root.railPresetList
+            current: root.rail.preset
+            onPicked: function(id) { root.railPick(id) }
+          }
+          Section { visible: root.page === "rail" && root.rail.preset !== "snap"; text: root.rail.preset === "custom" ? "Tune · custom" : "Tune" }
+          Fader { visible: root.page === "rail" && root.rail.preset !== "snap"; label: "Speed"; value: root.rail.speed; onCommitted: function(v) { root.railSet("speed", Math.round(v * 100) / 100) } }
+          Fader { visible: root.page === "rail" && root.rail.preset !== "snap"; label: "Grip"; value: root.rail.flow; onCommitted: function(v) { root.railSet("flow", Math.round(v * 100) / 100) } }
+          Caption { visible: root.page === "rail" && root.rail.preset !== "snap"; width: parent.width; wrapMode: Text.WordWrap; text: "Low is slick: the bar slides past and springs back. High glides in and stops softly." }
+          Fader { visible: root.page === "rail" && root.rail.preset !== "snap"; label: "Film"; tint: root.warm; value: root.rail.film; onCommitted: function(v) { root.railSet("film", Math.round(v * 100) / 100) } }
+          Caption { visible: root.page === "rail" && root.rail.preset !== "snap"; width: parent.width; wrapMode: Text.WordWrap; text: "The slippery layer under the bar: how much of it shows, its ripples and its shine." }
+          Fader { visible: root.page === "rail" && root.rail.preset !== "snap"; label: "Wake"; tint: root.warm; value: root.rail.trail; onCommitted: function(v) { root.railSet("trail", Math.round(v * 100) / 100) } }
+          Rectangle { visible: root.page === "rail"; width: parent.width; height: 1; color: root.hair }
+          Caption {
+            visible: root.page === "rail"
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: "Hold any empty part of the bar and drag it round the screen. Right-click an empty part to come back here."
+          }
+          Caption {
+            visible: root.page === "rail" && root.rail.preset !== "snap" && !Style.reduceMotion
+            text: "Preview on screen  ›"
+            color: root.accent
+            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.railPreview() }
+          }
+
           // ================= Display
           PageHead { visible: root.page === "display"; title: "Display"; sub: root.display; hasSwitch: false }
           Fader {
@@ -706,7 +927,7 @@ Panel {
           }
           Caption {
             visible: root.page === "display"
-            text: "Scale, resolution and arrangement  ›"
+            text: "More display controls  ›"
             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.openFull("omarchy.monitor") }
           }
         }

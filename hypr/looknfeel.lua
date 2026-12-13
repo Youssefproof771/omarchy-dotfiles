@@ -114,6 +114,14 @@ hl.layer_rule({
   ignore_alpha = 0.5,
 })
 
+-- Only the painted Settings, app, About and image picker cards get blur.
+hl.layer_rule({
+  name = "denon-pebble-cards",
+  match = { namespace = "^(omarchy-image-selector|denon-(settings|about|apps|apps-grid))$" },
+  blur = true,
+  ignore_alpha = 0.5,
+})
+
 -- Pebble Shell: drawers and the menu attach to the rail/frame, so they
 -- frost the wallpaper like the shell does (xray) instead of the window behind
 -- them; otherwise each neck showed a tone step against the rail.

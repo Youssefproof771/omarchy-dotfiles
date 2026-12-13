@@ -28,10 +28,29 @@ Panel {
   readonly property color muted: Qt.rgba(fg.r, fg.g, fg.b, 0.6)
   readonly property color hair: Qt.rgba(fg.r, fg.g, fg.b, 0.16)
   readonly property color accent: Commons.Color.accent
-  readonly property color warm: Qt.tint(Commons.Color.accent, Qt.rgba(1, 0.75, 0.3, 0.55))
+  readonly property color warm: Motion.SolidGlass.on ? Commons.Color.accent : Qt.tint(Commons.Color.accent, Qt.rgba(1, 0.75, 0.3, 0.55))
   readonly property color knobInk: Commons.Color.popups.background
   readonly property string family: bar ? bar.fontFamily : Style.font.family
   readonly property real fanR: Style.space(440)
+  // Which screen corner the fan grows from (the rail's far end): sx = +1
+  // opens rightward from a left corner, sy = +1 upward from a bottom one.
+  // (fcx, fcy) is that corner in the fan's own coordinates; fanX/fanY place
+  // a point at distance r and angle t (0 along the rail-side edge, 90
+  // degrees along the other) the same way in every corner. Text stays
+  // upright; only the geometry mirrors.
+  readonly property int sx: popup.fanSX
+  readonly property int sy: popup.fanSY
+  readonly property real fcx: sx > 0 ? 0 : fanR
+  readonly property real fcy: sy > 0 ? fanR : 0
+  function fanX(r, t) { return fcx + sx * r * Math.sin(t) }
+  function fanY(r, t) { return fcy - sy * r * Math.cos(t) }
+  // Qt angle (clockwise from 3 o'clock) of the t = 0 edge, and the sweep sign.
+  readonly property real arcStart: sy > 0 ? -90 : 90
+  readonly property int arcTurn: sx * sy
+  // Keep a label `inset` in from the rail-side edge and `fromCorner` away
+  // from the other edge, measured to the label's near side.
+  function edgeX(inset, w) { return sx > 0 ? inset : fanR - inset - w }
+  function edgeY(fromCorner, h) { return sy > 0 ? fanR - fromCorner : fromCorner - h }
 
   // ---------------------------------------------------------------- state
   readonly property var sink: Pipewire.defaultAudioSink
@@ -124,7 +143,8 @@ Panel {
     text: ""
     labelVisible: false
     hasVisualContent: true
-    fixedHeight: Style.space(38)
+    fixedHeight: grip.vertical ? Style.space(38) : -1
+    fixedWidth: grip.vertical ? -1 : Style.space(38)
     tooltipText: "Control corner · " + Math.round(root.batteryLevel * 100) + "%" + (root.timeLeft ? " · " + root.timeLeft : "")
     onPressed: function(buttonCode) {
       if (!Motion.PanelMotion.commitHover(root)) root.toggle()
@@ -166,11 +186,11 @@ Panel {
     preferredRendererType: Shape.CurveRenderer
     ShapePath {
       strokeColor: root.hair; strokeWidth: 2; fillColor: "transparent"; capStyle: ShapePath.RoundCap
-      PathAngleArc { centerX: 0; centerY: root.fanR; radiusX: ring.radius; radiusY: ring.radius; startAngle: -90; sweepAngle: 90 }
+      PathAngleArc { centerX: root.fcx; centerY: root.fcy; radiusX: ring.radius; radiusY: ring.radius; startAngle: root.arcStart; sweepAngle: 90 * root.arcTurn }
     }
     ShapePath {
       strokeColor: ring.tint; strokeWidth: ring.weight; fillColor: "transparent"; capStyle: ShapePath.RoundCap
-      PathAngleArc { centerX: 0; centerY: root.fanR; radiusX: ring.radius; radiusY: ring.radius; startAngle: -90; sweepAngle: Math.max(0.5, 90 * ring.value) }
+      PathAngleArc { centerX: root.fcx; centerY: root.fcy; radiusX: ring.radius; radiusY: ring.radius; startAngle: root.arcStart; sweepAngle: Math.max(0.5, 90 * ring.value) * root.arcTurn }
     }
   }
   component Knob: Rectangle {
@@ -179,8 +199,8 @@ Panel {
     readonly property real theta: value * Math.PI / 2
     width: Style.space(16); height: width; radius: width / 2
     color: root.fg
-    x: radius2 * Math.sin(theta) - width / 2
-    y: root.fanR - radius2 * Math.cos(theta) - height / 2
+    x: root.fanX(radius2, theta) - width / 2
+    y: root.fanY(radius2, theta) - height / 2
   }
   component Level: Item {
     id: level
@@ -216,8 +236,8 @@ Panel {
     signal more()
     readonly property real ringR: Style.space(262)
     width: Style.space(46); height: width; radius: width / 2
-    x: ringR * Math.sin(angle * Math.PI / 180) - width / 2
-    y: root.fanR - ringR * Math.cos(angle * Math.PI / 180) - height / 2
+    x: root.fanX(ringR, angle * Math.PI / 180) - width / 2
+    y: root.fanY(ringR, angle * Math.PI / 180) - height / 2
     color: on ? root.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, toggleMouse.containsMouse ? 0.16 : 0.10)
     border.width: on ? 0 : 1
     border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.14)
@@ -285,7 +305,7 @@ Panel {
         anchors.fill: parent
         property string ring: ""
         function polar(mx, my) {
-          var dx = mx, dy = root.fanR - my
+          var dx = root.sx * (mx - root.fcx), dy = root.sy * (root.fcy - my)
           return { d: Math.sqrt(dx * dx + dy * dy), f: Math.max(0, Math.min(1, Math.atan2(dx, dy) / (Math.PI / 2))) }
         }
         function pick(d) {
@@ -319,9 +339,9 @@ Panel {
         }
       }
 
-      Level { x: Style.space(14); y: root.fanR - fan.rB + Style.space(10); glyph: "󰃟"; value: fan.brightnessShown; tint: root.warm; target: "omarchy.monitor" }
-      Level { x: Style.space(14); y: root.fanR - fan.rV + Style.space(10); glyph: root.volumeMuted ? "󰝟" : "󰕾"; value: root.volume; tint: root.accent; target: "omarchy.audio" }
-      Level { x: Style.space(14); y: root.fanR - fan.rM + Style.space(8); glyph: root.micMuted ? "󰍭" : "󰍬"; value: root.mic; tint: root.fg; target: "omarchy.audio" }
+      Level { x: root.edgeX(Style.space(14), width); y: root.edgeY(fan.rB - Style.space(10), height); glyph: "󰃟"; value: fan.brightnessShown; tint: root.warm; target: "omarchy.monitor" }
+      Level { x: root.edgeX(Style.space(14), width); y: root.edgeY(fan.rV - Style.space(10), height); glyph: root.volumeMuted ? "󰝟" : "󰕾"; value: root.volume; tint: root.accent; target: "omarchy.audio" }
+      Level { x: root.edgeX(Style.space(14), width); y: root.edgeY(fan.rM - Style.space(8), height); glyph: root.micMuted ? "󰍭" : "󰍬"; value: root.mic; tint: root.fg; target: "omarchy.audio" }
 
       Toggle { angle: 21; glyph: "󰖩"; on: root.wifiOn; tip: "Wi-Fi · right-click for networks"; onFlip: { root.wifiOn = !root.wifiOn; root.run(["nmcli", "radio", "wifi", root.wifiOn ? "on" : "off"]) } onMore: root.openFull("omarchy.network") }
       Toggle { angle: 32; glyph: "󰂯"; on: root.btOn; tip: "Bluetooth · right-click for devices"; onFlip: { root.btOn = !root.btOn; root.run(["bluetoothctl", "power", root.btOn ? "on" : "off"]) } onMore: root.openFull("omarchy.bluetooth") }
@@ -332,14 +352,19 @@ Panel {
 
       // The battery, in the corner.
       Column {
-        x: Style.space(22)
-        y: root.fanR - Style.space(140)
+        id: batteryCol
+        x: root.edgeX(Style.space(22), width)
+        // Original: top 140 px off a bottom corner. Mirrored: bottom 140 px
+        // off a top corner.
+        y: root.sy > 0 ? root.fanR - Style.space(140) : Style.space(140) - height
         spacing: Style.space(2)
         Text {
+          x: root.sx > 0 ? 0 : batteryCol.width - width
           text: (root.charging ? "Charging" : "On battery") + (root.timeLeft ? " · " + root.timeLeft : "")
           color: root.muted; font.family: root.family; font.pixelSize: Style.space(12)
         }
         Text {
+          x: root.sx > 0 ? 0 : batteryCol.width - width
           text: Math.round(root.batteryLevel * 100) + "<span style='font-size:" + Style.space(22) + "px'>%</span>"
           textFormat: Text.StyledText
           color: root.batteryLevel <= 0.2 && !root.charging ? Commons.Color.urgent : root.fg
@@ -351,6 +376,7 @@ Panel {
           MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.openFull("omarchy.power") }
         }
         Row {
+          x: root.sx > 0 ? 0 : batteryCol.width - width
           topPadding: Style.space(6)
           spacing: Style.space(16)
           Text {

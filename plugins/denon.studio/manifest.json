@@ -4,7 +4,7 @@
   "name": "Studio",
   "version": "0.1.0",
   "author": "denon",
-  "description": "One drawer for your look: Glass, Depth, Tricky Tiles and display",
+  "description": "Pebble controls for glass, depth, motion, display and the rail",
   "kinds": [
     "bar-widget"
   ],
@@ -13,7 +13,7 @@
   },
   "barWidget": {
     "displayName": "Studio",
-    "description": "Glass, Depth, Tricky Tiles and display in one drawer",
+    "description": "Tune Pebble or open Settings",
     "category": "System",
     "allowMultiple": false
   }

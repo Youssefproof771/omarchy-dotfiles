@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "denon.image-picker",
+  "name": "Image picker",
+  "version": "1.0.0",
+  "author": "denon",
+  "description": "Image and wallpaper picker with a live preview.",
+  "kinds": [
+    "overlay"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "overlay": "ImagePicker.qml"
+  },
+  "omarchy": {
+    "clonedFrom": "omarchy.image-picker"
+  }
+}

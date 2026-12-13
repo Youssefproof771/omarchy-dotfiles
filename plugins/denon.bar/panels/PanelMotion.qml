@@ -117,7 +117,22 @@ QtObject {
     pin()
     return true
   }
+  // A launch from Settings crosses an asynchronous IPC boundary. Consume the
+  // origin once, and never claim a later hover if the destination was missing.
+  property string controlsTarget: ""
+  property Timer controlsTimeout: Timer {
+    interval: 1500
+    onTriggered: motion.controlsTarget = ""
+  }
+  function expectControls(target) {
+    controlsTarget = target
+    controlsTimeout.restart()
+  }
   function show(panel) {
+    panel.fromControls = !!(controlsTarget && !hoverOpening && panel.owner &&
+                            panel.owner.ipcTarget === controlsTarget)
+    controlsTarget = ""
+    controlsTimeout.stop()
     closeTimer.stop()
     if (!host) host = hostComponent.createObject(null)
     active = panel

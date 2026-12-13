@@ -1,0 +1,345 @@
+{
+  "version": 1,
+  "pages": [
+    {
+      "id": "appearance",
+      "title": "Appearance",
+      "icon": "sun",
+      "group": "Look",
+      "keywords": [
+        "theme",
+        "wallpaper",
+        "glass",
+        "corners",
+        "radius",
+        "rounding",
+        "roundness",
+        "font",
+        "typeface",
+        "terminal",
+        "monospace",
+        "rail"
+      ],
+      "items": [
+        {
+          "title": "Corners",
+          "keywords": [
+            "radius",
+            "rounding"
+          ]
+        },
+        {
+          "title": "Monospace font",
+          "keywords": [
+            "font",
+            "typeface"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "theme",
+      "title": "Theme",
+      "icon": "palette",
+      "group": "Look",
+      "keywords": [
+        "installed",
+        "library",
+        "style",
+        "colors",
+        "colours",
+        "accent",
+        "dark",
+        "light",
+        "palette"
+      ]
+    },
+    {
+      "id": "wallpaper",
+      "title": "Wallpaper",
+      "icon": "photo",
+      "group": "Look",
+      "keywords": [
+        "background",
+        "photo",
+        "image",
+        "desktop",
+        "picture",
+        "library",
+        "video"
+      ]
+    },
+    {
+      "id": "windows",
+      "title": "Windows",
+      "icon": "app",
+      "group": "Look",
+      "keywords": [
+        "opacity",
+        "transparent",
+        "blur",
+        "backdrop",
+        "glass",
+        "material",
+        "depth",
+        "recess",
+        "recessed",
+        "raised",
+        "pebble",
+        "shadow",
+        "shape",
+        "corners",
+        "radius",
+        "rounding",
+        "roundness",
+        "gaps",
+        "ratio",
+        "aspect"
+      ]
+    },
+    {
+      "id": "windows/material",
+      "title": "Windows › Material",
+      "keywords": [
+        "glass",
+        "opacity",
+        "blur",
+        "transparent",
+        "glassy",
+        "backdrop",
+        "presets"
+      ]
+    },
+    {
+      "id": "windows/depth",
+      "title": "Windows › Depth",
+      "keywords": [
+        "recess",
+        "recessed",
+        "raised",
+        "flat",
+        "shadow",
+        "looks"
+      ]
+    },
+    {
+      "id": "windows/shape",
+      "title": "Windows › Shape",
+      "keywords": [
+        "corners",
+        "radius",
+        "roundness",
+        "rounding",
+        "presets"
+      ]
+    },
+    {
+      "id": "motion",
+      "title": "Motion",
+      "icon": "refresh",
+      "group": "Look",
+      "keywords": [
+        "animation",
+        "animations",
+        "spring",
+        "springs",
+        "bounce",
+        "duration",
+        "preset",
+        "glide",
+        "snappy",
+        "lively",
+        "reduced",
+        "focus fade",
+        "workspace slide",
+        "swipe",
+        "swipes",
+        "trackpad",
+        "gestures",
+        "fingers",
+        "power saver",
+        "tricky tiles"
+      ],
+      "items": [
+        {
+          "title": "Power saver",
+          "keywords": [
+            "power",
+            "preset"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "motion/swipes",
+      "title": "Motion › Swipes",
+      "keywords": [
+        "trackpad",
+        "gestures",
+        "fingers"
+      ]
+    },
+    {
+      "id": "motion/more",
+      "title": "Motion › More",
+      "keywords": [
+        "workspace direction",
+        "tricky tiles"
+      ]
+    },
+    {
+      "id": "rail",
+      "title": "Rail",
+      "icon": "sidebar",
+      "group": "Look",
+      "keywords": [
+        "rail",
+        "edge",
+        "position",
+        "movement",
+        "speed",
+        "grip",
+        "trail",
+        "bar",
+        "frame"
+      ],
+      "items": [
+        {
+          "title": "Edge",
+          "keywords": [
+            "left",
+            "right",
+            "top",
+            "bottom"
+          ]
+        },
+        {
+          "title": "Rail movement",
+          "keywords": [
+            "speed",
+            "trail",
+            "grip"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "controls",
+      "title": "Quick controls",
+      "icon": "settings",
+      "group": "Machine",
+      "keywords": [
+        "quick controls",
+        "sound",
+        "audio",
+        "volume",
+        "mute",
+        "speakers",
+        "microphone",
+        "mixer",
+        "brightness",
+        "screen",
+        "display",
+        "connections",
+        "network",
+        "wifi",
+        "wi-fi",
+        "wi‑fi",
+        "ethernet",
+        "bluetooth",
+        "devices",
+        "battery",
+        "power",
+        "profile",
+        "system",
+        "processor",
+        "cpu",
+        "memory",
+        "ram",
+        "traffic"
+      ],
+      "items": [
+        {
+          "title": "Sound mixer",
+          "keywords": [
+            "audio",
+            "volume",
+            "mute"
+          ]
+        },
+        {
+          "title": "Brightness",
+          "keywords": [
+            "display",
+            "monitor"
+          ]
+        },
+        {
+          "title": "Network",
+          "keywords": [
+            "wi-fi",
+            "ethernet"
+          ]
+        },
+        {
+          "title": "Bluetooth",
+          "keywords": [
+            "pair",
+            "devices"
+          ]
+        },
+        {
+          "title": "Battery",
+          "keywords": [
+            "power",
+            "charge"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "display",
+      "title": "Display",
+      "icon": "monitor",
+      "group": "Machine",
+      "keywords": [
+        "brightness",
+        "night light",
+        "warmth",
+        "temperature",
+        "monitor",
+        "screens",
+        "resolution",
+        "refresh",
+        "scale",
+        "layout",
+        "arrangement"
+      ]
+    },
+    {
+      "id": "about",
+      "title": "About",
+      "icon": "info",
+      "group": "Machine",
+      "keywords": [
+        "about",
+        "system",
+        "version",
+        "omarchy",
+        "machine",
+        "computer",
+        "hardware",
+        "processor",
+        "cpu",
+        "memory",
+        "ram",
+        "graphics",
+        "gpu",
+        "kernel",
+        "uptime",
+        "update",
+        "updates"
+      ]
+    }
+  ]
+}

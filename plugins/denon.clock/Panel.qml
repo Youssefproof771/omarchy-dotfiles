@@ -1,4 +1,7 @@
+import "../denon.bar/panels" as Geometry
 import "../denon.bar/panels" as Motion
+import "../denon.bar/panels" as Kit
+import Quickshell.Io
 import QtQuick
 import Quickshell
 import qs.Commons
@@ -52,16 +55,7 @@ Panel {
   readonly property real yearDone: Model.yearProgress(today.getFullYear(), today.getMonth(), today.getDate())
   readonly property int yearDonePercent: Model.yearProgressPercent(today.getFullYear(), today.getMonth(), today.getDate())
 
-  // Memento mori, for anyone who goes looking: double-tapping the year bar
-  // asks for a birth year and a life expectancy, and a second bar tracks one
-  // against the other. A birth year rather than an age, so it keeps counting
-  // on its own. Without one the bar stays hidden.
-  readonly property int birthYear: Model.parseBirthYear(setting("birthYear", 0), today.getFullYear())
-  readonly property int age: Model.ageFromBirthYear(birthYear, today.getFullYear())
-  readonly property int lifeExpectancy: Model.parseLifeExpectancy(setting("lifeExpectancy", 0))
-  readonly property real lifeDone: Model.lifeProgress(age, lifeExpectancy)
-  readonly property int lifeDonePercent: Model.lifeProgressPercent(age, lifeExpectancy)
-  property bool editingLife: false
+  readonly property bool solid: Kit.SolidGlass.on
 
   // Unset falls through to the locale's own first day, so a fresh install
   // starts out matching the rest of the desktop rather than a hardcoded
@@ -82,11 +76,10 @@ Panel {
   readonly property color contentForeground: bar ? bar.foreground : Commons.Color.foreground
   readonly property string contentFontFamily: bar ? bar.fontFamily : Style.font.family
 
-  readonly property int cellWidth: Style.space(52)
-  readonly property int cellHeight: Style.space(34)
-  readonly property int cellSpacing: Style.space(2)
-  readonly property int weekColumnWidth: Style.space(32)
-  readonly property int gutterWidth: Style.space(14)
+  readonly property int cellHeight: solid ? 30 : Style.space(34)
+  readonly property int weekColumnWidth: solid ? 0 : Style.space(32)
+  readonly property int gutterWidth: solid ? 0 : Style.space(16)
+  readonly property int gridWidth: Style.space(426)
 
   function open() {
     refresh()
@@ -103,9 +96,6 @@ Panel {
 
   function close() {
     setCenterHoverRevealSuppressed(false)
-    // Dismissing the panel mid-edit would otherwise leave the inputs up,
-    // waiting behind a closed popup for the next time it opens.
-    if (root.editingLife) root.cancelEditingLife()
     root.controller.hide()
   }
 
@@ -132,8 +122,34 @@ Panel {
   }
 
   function refresh() {
+    calendarScroll.contentY = 0
     root.today = new Date()
     root.goToToday()
+    if (!reminderProc.running) reminderProc.running = true
+  }
+
+  // ---- Next reminder (Paper Q2). Read once per open from
+  //      `omarchy-reminder show --json`; never written from here. Setting
+  //      one opens the stock reminder flow.
+  property var nextReminder: null
+  function updateReminders(raw) {
+    var next = null
+    try {
+      var list = JSON.parse(String(raw || "{}")).reminders || []
+      for (var i = 0; i < list.length; i++)
+        if (!next || Number(list[i].at) < Number(next.at)) next = list[i]
+    } catch (e) {}
+    root.nextReminder = next
+  }
+  Process {
+    id: reminderProc
+    command: ["omarchy-reminder", "show", "--json"]
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.updateReminders(text) }
+  }
+  Process { id: reminderFlowProc; command: ["omarchy-reminder", "-i"] }
+  function setReminder() {
+    root.close()
+    if (!reminderFlowProc.running) reminderFlowProc.running = true
   }
 
   function goToToday() {
@@ -174,65 +190,21 @@ Panel {
     persistSettings({ weekStartDay: Model.weekStartSettingName(next) })
   }
 
-  function startEditingLife() {
-    root.editingLife = true
-    Qt.callLater(function() {
-      bornField.text = root.birthYear > 0 ? String(root.birthYear) : ""
-      expectancyField.text = String(root.lifeExpectancy)
-      bornField.selectAll()
-      bornField.forceActiveFocus()
-    })
-  }
-
-  function cancelEditingLife() {
-    root.editingLife = false
-    Qt.callLater(function() { if (keyCatcher) keyCatcher.forceActiveFocus() })
-  }
-
-  // Shared by both fields: Tab hops to the other one, Enter commits the pair,
-  // Escape drops the lot.
-  function handleLifeKey(event, other) {
-    if (event.key === Qt.Key_Escape) {
-      root.cancelEditingLife()
-      event.accepted = true
-    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-      root.commitLife()
-      event.accepted = true
-    } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
-      other.selectAll()
-      other.forceActiveFocus()
-      event.accepted = true
-    }
-  }
-
-  // Double-tapping the life bar puts it away again. The expectancy stays in
-  // the config so setting a birth year again brings your own number back
-  // rather than the default.
-  function clearLife() {
-    if (root.birthYear <= 0) return
-    persistSettings({ birthYear: 0 })
-  }
-
-  function commitLife() {
-    var born = Model.parseBirthYear(bornField.text, today.getFullYear())
-    var span = Model.parseLifeExpectancy(expectancyField.text)
-    if (born !== root.birthYear || span !== root.lifeExpectancy)
-      persistSettings({ birthYear: born, lifeExpectancy: span })
-    cancelEditingLife()
-  }
-
   function toggleWeekStart() {
     setWeekStart(Model.toggledWeekStart(root.weekStart))
   }
 
-  // English short day names, matching the rest of the interface.
   function weekdayLabel(weekday) {
-    return String(labelLocale.dayName(weekday, Locale.ShortFormat)).toUpperCase()
+    var label = String(labelLocale.dayName(weekday, Locale.ShortFormat)).toUpperCase()
+    return solid ? label.charAt(0) : label
   }
 
   SystemClock {
     id: clock
     precision: SystemClock.Minutes
+    // Zero idle cost: the card's clock only ticks while it is open; open()
+    // re-reads today, so a midnight passed while closed is caught there.
+    enabled: root.opened
     onDateChanged: {
       if (Model.keyForDate(clock.date) === String(root.todayKey)) return
       var followToday = root.viewingCurrentMonth
@@ -241,6 +213,8 @@ Panel {
     }
   }
 
+  // Pebble keeps the calendar steady across months. Both layouts share
+  // navigation, today's clock, the month model, and reminder actions.
   Motion.PopupPanel {
     id: panel
     anchorItem: root.anchorItem
@@ -249,13 +223,13 @@ Panel {
     open: root.opened
     centerOnBar: true
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(560))
-    contentHeight: panel.fittedContentHeight(calendarColumn.implicitHeight)
+    padding: root.solid ? 18 : Style.spacing.popupPadding
+    contentWidth: panel.fittedContentWidth(root.solid ? 340 : Style.space(560))
+    contentHeight: panel.fittedContentHeight(card.implicitHeight)
 
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      blocked: root.editingLife
       onMoveRequested: function(dx, dy) {
         if (dx !== 0) root.moveMonth(dx)
         if (dy !== 0) root.moveYear(dy)
@@ -275,76 +249,75 @@ Panel {
       Flickable {
         id: calendarScroll
         anchors.fill: parent
-        contentWidth: calendarColumn.width
-        contentHeight: calendarColumn.implicitHeight
+        contentWidth: width
+        contentHeight: card.implicitHeight
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        interactive: contentHeight > height || contentWidth > width
+        interactive: contentHeight > height
 
         Column {
-          id: calendarColumn
-          // Never narrower than the grid. The popup width is capped to what
-          // the screen allows, and a fixed seven-column grid would otherwise
-          // lose its last days off the edge instead of scrolling.
-          width: Math.max(calendarScroll.width, gridColumn.width)
-          spacing: Style.space(8)
+          id: card
+          width: root.solid ? calendarScroll.width : Math.min(calendarScroll.width, root.gridWidth)
+          anchors.horizontalCenter: parent.horizontalCenter
+          spacing: root.solid ? 16 : Style.space(8)
 
-          // ---- Hero (glass): weekday in the accent over a calm date and a
-          //      muted year. Clicking it still returns the grid to today.
           Item {
+            visible: !root.solid
             width: parent.width
-            height: heroCol.implicitHeight
-
+            height: hero.implicitHeight
             Column {
-              id: heroCol
-              x: Math.max(0, (parent.width - gridColumn.width) / 2) + Style.space(4)
+              id: hero
+              x: Style.space(4)
               spacing: Style.space(1)
-
               Text {
-                textFormat: Text.PlainText
                 text: Qt.formatDate(root.today, "dddd")
+                textFormat: Text.PlainText
                 color: Commons.Color.accent
                 font.family: root.contentFontFamily
                 font.pixelSize: Style.font.bodySmall + 1
                 font.weight: Font.Medium
               }
-
               Row {
-                id: heroRow
                 spacing: Style.space(7)
-
                 Text {
                   id: heroDate
-                  textFormat: Text.PlainText
                   text: Qt.formatDate(root.today, "MMMM d")
-                  color: heroMouse.containsMouse
-                    ? Style.hoverStateColor(root.contentForeground, Commons.Color.accent)
-                    : root.contentForeground
+                  textFormat: Text.PlainText
+                  color: heroMouse.containsMouse ? Commons.Color.accent : root.contentForeground
                   font.family: root.contentFontFamily
                   font.pixelSize: Style.font.display - 1
                   font.weight: Font.DemiBold
                   font.letterSpacing: -0.4
                 }
-
                 Text {
                   anchors.baseline: heroDate.baseline
-                  textFormat: Text.PlainText
                   text: root.today.getFullYear()
-                  color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.5)
+                  textFormat: Text.PlainText
+                  color: Util.alpha(root.contentForeground, 0.5)
                   font.family: root.contentFontFamily
                   font.pixelSize: Style.font.title + 1
                 }
               }
             }
-
+            Text {
+              anchors.right: parent.right
+              anchors.rightMargin: Style.space(4)
+              anchors.bottom: parent.bottom
+              anchors.bottomMargin: Style.space(2)
+              visible: parent.width > hero.width + implicitWidth + Style.space(20)
+              text: Qt.formatTime(clock.enabled ? clock.date : root.today, "h:mm AP")
+              textFormat: Text.PlainText
+              color: Util.alpha(root.contentForeground, 0.7)
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.title + 1
+            }
             MouseArea {
               id: heroMouse
-              anchors.fill: heroCol
+              anchors.fill: hero
               enabled: !root.viewingCurrentMonth
               hoverEnabled: enabled
               cursorShape: Qt.PointingHandCursor
               onClicked: root.goToToday()
-
               PanelToolTip {
                 visible: heroMouse.containsMouse
                 text: "Back to today"
@@ -353,209 +326,159 @@ Panel {
             }
           }
 
-          // ---- Month stepping, spanning the grid it drives. The chevrons
-          //      sit on the grid's outer bounds, the same edges the year
-          //      rail above uses, so the row reads as the panel's other
-          //      full-width rail instead of a cluster floating in space.
-          //      The label is centered and fixed-width, so it holds still
-          //      from "MAY" to "SEPTEMBER".
+          Kit.SgCardHeader {
+            visible: root.solid
+            width: parent.width
+            title: "Clock"
+            meta: "Week " + Model.isoWeek(root.today.getFullYear(), root.today.getMonth(), root.today.getDate())
+          }
+
+          Kit.SgBigValue {
+            visible: root.solid
+            width: parent.width
+            readonly property date now: clock.enabled ? clock.date : root.today
+            // One format string, so "h" stays 12-hour next to "AP".
+            readonly property var parts: Qt.formatTime(now, "h:mm AP").split(" ")
+            value: parts[0]
+            suffix: parts.length > 1 ? parts[1] : ""
+            suffixStrong: true
+            caption: Qt.formatDate(root.today, "dddd, MMMM d")
+          }
+
+          Kit.SgSeparator { visible: root.solid; width: parent.width }
+
           Item {
             width: parent.width
-            height: monthNav.height
-
-            Item {
-              id: monthNav
-              anchors.horizontalCenter: parent.horizontalCenter
-              width: gridColumn.width
-              height: monthLabel.implicitHeight + Style.space(10)
-
-              Text {
-                id: monthLabel
-                textFormat: Text.PlainText
-                anchors.left: parent.left
-                anchors.leftMargin: Style.space(4)
-                anchors.verticalCenter: parent.verticalCenter
-                text: Qt.formatDate(root.viewDate, "MMMM yyyy")
-                color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, root.viewingCurrentMonth ? 0.6 : 1.0)
-                font.family: root.contentFontFamily
-                font.pixelSize: Style.font.body + 1
-                font.weight: Font.DemiBold
-              }
-
-              PanelActionButton {
-                // Pulled out by the button's own padding so the glyph, not
-                // its hit box, lines up with the "2026" on the year rail.
-                anchors.right: nextMonthButton.left
-                anchors.rightMargin: Style.space(2)
-                anchors.verticalCenter: parent.verticalCenter
-                iconText: "󰅁"
-                tooltipText: "Previous month"
-                foreground: root.contentForeground
-                fontFamily: root.contentFontFamily
-                onClicked: root.moveMonth(-1)
-              }
-
-              PanelActionButton {
-                id: nextMonthButton
-                anchors.right: parent.right
-                anchors.rightMargin: -Style.space(4)
-                anchors.verticalCenter: parent.verticalCenter
-                iconText: "󰅂"
-                tooltipText: "Next month"
-                foreground: root.contentForeground
-                fontFamily: root.contentFontFamily
-                onClicked: root.moveMonth(1)
-              }
+            height: root.solid ? 28 : Style.space(28)
+            Text {
+              x: root.solid ? 8 : Style.space(4)
+              anchors.verticalCenter: parent.verticalCenter
+              text: Qt.formatDate(root.viewDate, "MMMM yyyy")
+              textFormat: Text.PlainText
+              color: root.solid ? Kit.SgTheme.text : Util.alpha(root.contentForeground, root.viewingCurrentMonth ? 0.6 : 1)
+              font.family: root.solid ? Kit.SgTheme.font : root.contentFontFamily
+              font.pixelSize: root.solid ? 13 : Style.font.body + 1
+              font.weight: root.solid ? Font.Medium : Font.DemiBold
+            }
+            Row {
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: root.solid ? 4 : 0
+              MonthStep { icon: "chevronLeft"; step: -1 }
+              MonthStep { icon: "chevron"; step: 1 }
             }
           }
-          // ---- Month grid: week numbers down a gutter on the left, then
-          //      the seven day columns. Always six rows, so the popup is
-          //      exactly as tall in February as it is in August.
+
           Item {
             width: parent.width
-            height: gridColumn.y + gridColumn.height
-
+            height: grid.implicitHeight
             WheelHandler {
+              enabled: !calendarScroll.interactive
               onWheel: function(event) {
-                // Horizontal wheels and touchpad side-scrolls report y === 0;
-                // without this they would every one read as "next month".
-                if (event.angleDelta.y === 0) return
-                root.moveMonth(event.angleDelta.y > 0 ? -1 : 1)
+                if (event.angleDelta.y !== 0) root.moveMonth(event.angleDelta.y > 0 ? -1 : 1)
               }
             }
-
             Column {
-              id: gridColumn
-              // The meter above is a solid rule; the grid needs room to
-              // read as its own block rather than hanging off it.
-              y: Style.space(4)
-              anchors.horizontalCenter: parent.horizontalCenter
-              spacing: Style.space(3)
+              id: grid
+              width: parent.width
+              spacing: root.solid ? 6 : Style.space(3)
+              readonly property real cell: (width - root.weekColumnWidth - root.gutterWidth) / 7
 
-              Row {
-                id: headerRow
-                spacing: root.cellSpacing
-
-                // The week-number heading doubles as the week-start toggle.
-                // It is the one control in the panel whose meaning is not
-                // self-evident, so it carries a tooltip naming the day the
-                // click will switch to.
-                Rectangle {
-                  width: root.weekColumnWidth
-                  height: Style.space(16)
-                  radius: Style.cornerRadius
-                  color: weekStartMouse.containsMouse
-                    ? Style.hoverFillFor(root.contentForeground, Commons.Color.accent)
-                    : "transparent"
-
+              Item {
+                id: weekdayRow
+                width: parent.width
+                height: root.solid ? 20 : Style.space(16)
+                Row {
                   Text {
-                    anchors.centerIn: parent
-                    text: "W"
-                    color: weekStartMouse.containsMouse
-                      ? Style.hoverStateColor(root.contentForeground, Commons.Color.accent)
-                      : Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.3)
-                    font.family: root.contentFontFamily
-                    font.pixelSize: Style.font.caption
-                    font.weight: Font.DemiBold
-                  }
-
-                  MouseArea {
-                    id: weekStartMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.toggleWeekStart()
-                  }
-
-                  PanelToolTip {
-                    visible: weekStartMouse.containsMouse
-                    text: "Start weeks on " + root.nextWeekStartLabel
-                    fontFamily: root.contentFontFamily
-                  }
-                }
-
-                Item {
-                  width: root.gutterWidth
-                  height: Style.space(16)
-                }
-
-                Repeater {
-                  model: root.weekdays
-
-                  Text {
-                    textFormat: Text.PlainText
-                    required property var modelData
-                    width: root.cellWidth
-                    height: Style.space(16)
+                    visible: !root.solid
+                    width: root.weekColumnWidth
+                    height: weekdayRow.height
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
-                    text: root.weekdayLabel(modelData)
-                    color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.5)
+                    text: "W"
+                    color: weekStartMouse.containsMouse ? Commons.Color.accent : Util.alpha(root.contentForeground, 0.36)
                     font.family: root.contentFontFamily
                     font.pixelSize: Style.font.caption
-                    font.letterSpacing: 0.5
                     font.weight: Font.DemiBold
+                  }
+                  Item { width: root.gutterWidth; height: weekdayRow.height }
+                  Repeater {
+                    model: root.weekdays
+                    Text {
+                      required property var modelData
+                      width: grid.cell
+                      height: weekdayRow.height
+                      horizontalAlignment: Text.AlignHCenter
+                      verticalAlignment: Text.AlignVCenter
+                      text: root.weekdayLabel(modelData)
+                      textFormat: Text.PlainText
+                      color: root.solid ? Kit.SgTheme.faint : Util.alpha(root.contentForeground, 0.52)
+                      font.family: root.solid ? Kit.SgTheme.mono : root.contentFontFamily
+                      font.pixelSize: root.solid ? 11 : Style.font.caption
+                      font.weight: root.solid ? Font.Normal : Font.DemiBold
+                      font.letterSpacing: root.solid ? 0 : 0.5
+                    }
+                  }
+                }
+                MouseArea {
+                  id: weekStartMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.toggleWeekStart()
+                  Kit.SgTooltip {
+                    visible: weekStartMouse.containsMouse
+                    text: "Start weeks on " + root.nextWeekStartLabel
                   }
                 }
               }
 
               Repeater {
                 model: root.weeks
-
                 Row {
+                  id: weekRow
                   required property var modelData
-                  spacing: root.cellSpacing
-
+                  visible: !root.solid || modelData.days.some(function(d) { return d.inMonth })
+                  width: grid.width
+                  height: root.cellHeight
                   Text {
-                    textFormat: Text.PlainText
+                    visible: !root.solid
                     width: root.weekColumnWidth
                     height: root.cellHeight
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
-                    text: modelData.week
-                    color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.28)
+                    text: weekRow.modelData.week
+                    textFormat: Text.PlainText
+                    color: Util.alpha(root.contentForeground, 0.34)
                     font.family: root.contentFontFamily
                     font.pixelSize: Style.font.caption
                   }
-
-                  Item {
-                    width: root.gutterWidth
-                    height: root.cellHeight
-                  }
-
+                  Item { width: root.gutterWidth; height: root.cellHeight }
                   Repeater {
-                    model: modelData.days
-
-                    Rectangle {
+                    model: weekRow.modelData.days
+                    Item {
                       required property var modelData
-
-                      width: root.cellWidth
+                      width: grid.cell
                       height: root.cellHeight
-                      // Glass: today is the grid's one accent moment, a filled
-                      // circle in the theme accent; everything else stays quiet.
-                      color: "transparent"
-
                       Rectangle {
                         visible: modelData.today
                         anchors.centerIn: parent
-                        width: Math.min(parent.width, parent.height) - Style.space(2)
+                        width: root.solid ? 30 : Math.max(0, Math.min(parent.width, parent.height) - Style.space(2))
                         height: width
-                        radius: width / 2
-                        color: Commons.Color.accent
+                        radius: root.solid ? 9 : width / 2
+                        color: root.solid ? Kit.SgTheme.ink : Commons.Color.accent
+                        Kit.SolidEdge { edgeColor: "transparent"; rimColor: Kit.SgTheme.inkTop }
                       }
-
                       Text {
-                        textFormat: Text.PlainText
                         anchors.centerIn: parent
                         text: modelData.day
-                        color: modelData.today
-                          ? Commons.Color.background
-                          : modelData.inMonth
-                            ? (modelData.weekend ? Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.55) : root.contentForeground)
-                            : Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.22)
-                        font.family: root.contentFontFamily
-                        font.pixelSize: Style.font.body
-                        font.weight: modelData.today ? Font.Bold : Font.Medium
+                        textFormat: Text.PlainText
+                        color: root.solid
+                          ? (modelData.today ? Kit.SgTheme.inkFg : modelData.inMonth ? Kit.SgTheme.textSoft : Kit.SgTheme.disabled)
+                          : modelData.today ? Kit.SgTheme.inkFg : Util.alpha(root.contentForeground, !modelData.inMonth ? 0.22 : modelData.weekend ? 0.55 : 1)
+                        font.family: root.solid ? Kit.SgTheme.font : root.contentFontFamily
+                        font.pixelSize: root.solid ? 13 : Style.font.body
+                        font.weight: modelData.today ? Font.Bold : root.solid ? Font.Normal : Font.Medium
                       }
                     }
                   }
@@ -563,226 +486,159 @@ Panel {
               }
             }
 
-            // Hairline down the week-number gutter, drawn only beside the
-            // day rows so it does not cut through the header band.
             Rectangle {
-              x: gridColumn.x + root.weekColumnWidth + root.cellSpacing + Math.round((root.gutterWidth - width) / 2)
-              y: gridColumn.y + headerRow.height + gridColumn.spacing
+              visible: !root.solid
+              x: root.weekColumnWidth + Math.round((root.gutterWidth - width) / 2)
+              y: weekdayRow.height + grid.spacing
               width: Style.spacing.hairline
-              height: gridColumn.height - headerRow.height - gridColumn.spacing
-              color: root.contentForeground
-              opacity: 0.1
+              height: parent.height - y
+              color: Util.alpha(root.contentForeground, 0.1)
             }
           }
 
-          // ---- Footer rule (glass)
+          Kit.SgSeparator { width: parent.width }
+
           Item {
+            visible: !root.solid
             width: parent.width
-            height: Style.space(9)
-            Motion.GlassSeparator {
-              anchors.bottom: parent.bottom
-              anchors.horizontalCenter: parent.horizontalCenter
-              width: gridColumn.width
-              foreground: root.contentForeground
+            height: Math.max(yearLabel.implicitHeight, Style.space(20))
+            Text {
+              id: yearLabel
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              text: "Year"
+              color: Util.alpha(root.contentForeground, 0.55)
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.bodySmall
+              font.weight: Font.Medium
             }
-          }
-
-          // ---- Year progress, doubling as the rule under the hero:
-          //      a plain hairline said nothing, and whole days done
-          //      over days in the year says the same thing louder.
-          Item {
-            width: parent.width
-            height: yearBlock.y + yearBlock.height
-
-            Item {
-              id: yearBlock
-              y: Style.space(6)
-              anchors.horizontalCenter: parent.horizontalCenter
-              width: gridColumn.width
-              height: Math.max(yearLabel.implicitHeight, Style.space(10))
-
-              TapHandler {
-                enabled: !root.editingLife
-                onDoubleTapped: root.startEditingLife()
-              }
-
-              Row {
-                visible: root.editingLife
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Style.space(10)
-
-                Text {
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: "BORN"
-                  color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.55)
-                  font.family: root.contentFontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  font.weight: Font.Medium
-                }
-
-                TextField {
-                  id: bornField
-                  width: Style.space(70)
-                  anchors.verticalCenter: parent.verticalCenter
-                  placeholderText: "year"
-                  foreground: root.contentForeground
-                  font.family: root.contentFontFamily
-                  inputMethodHints: Qt.ImhDigitsOnly
-
-                  Keys.onPressed: function(event) { root.handleLifeKey(event, expectancyField) }
-                }
-
-                Text {
-                  anchors.verticalCenter: parent.verticalCenter
-                  anchors.verticalCenterOffset: 0
-                  leftPadding: Style.space(6)
-                  text: "LIVE TO"
-                  color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.55)
-                  font.family: root.contentFontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  font.weight: Font.Medium
-                }
-
-                TextField {
-                  id: expectancyField
-                  width: Style.space(60)
-                  anchors.verticalCenter: parent.verticalCenter
-                  placeholderText: "90"
-                  foreground: root.contentForeground
-                  font.family: root.contentFontFamily
-                  inputMethodHints: Qt.ImhDigitsOnly
-
-                  Keys.onPressed: function(event) { root.handleLifeKey(event, bornField) }
-                }
-              }
-
-              Text {
-                id: yearLabel
-                textFormat: Text.PlainText
-                visible: !root.editingLife
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                text: "Year"
-                color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.55)
-                font.family: root.contentFontFamily
-                font.pixelSize: Style.font.bodySmall
-                font.weight: Font.Medium
-              }
-
-              Text {
-                id: yearPercent
-                textFormat: Text.PlainText
-                visible: !root.editingLife
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.yearDonePercent + "%"
-                color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.55)
-                font.family: root.contentFontFamily
-                font.pixelSize: Style.font.bodySmall
-              }
-
+            Text {
+              id: yearPercent
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              text: root.yearDonePercent + "%"
+              color: yearLabel.color
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+            Rectangle {
+              anchors.left: yearLabel.right
+              anchors.right: yearPercent.left
+              anchors.leftMargin: Style.space(12)
+              anchors.rightMargin: Style.space(12)
+              anchors.verticalCenter: parent.verticalCenter
+              height: Style.space(3)
+              radius: height / 2
+              color: Util.alpha(root.contentForeground, 0.1)
               Rectangle {
-                id: yearTrack
-                visible: !root.editingLife
-                anchors.left: yearLabel.right
-                anchors.right: yearPercent.left
-                anchors.leftMargin: Style.space(12)
-                anchors.rightMargin: Style.space(12)
-                anchors.verticalCenter: parent.verticalCenter
-                height: Style.space(3)
-                radius: height / 2
-                color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.1)
-
-                Rectangle {
-                  width: Math.round(parent.width * root.yearDone)
-                  height: parent.height
-                  radius: parent.radius
-                  color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.5)
-
-                  Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                }
+                width: Math.round(parent.width * root.yearDone)
+                height: parent.height
+                radius: parent.radius
+                color: Util.alpha(root.contentForeground, 0.5)
               }
             }
           }
 
-          // ---- Memento mori. Only here once someone has gone looking and
-          //      given an age; the same rail as the year above it, measured
-          //      against a nominal lifetime.
-          Item {
-            visible: root.birthYear > 0
+          // ---- Next reminder
+          Column {
             width: parent.width
-            height: visible ? lifeBlock.height : 0
-
+            spacing: 2
+            Text {
+              visible: root.solid
+              x: 8
+              height: 22
+              text: "Next reminder"
+              textFormat: Text.PlainText
+              color: Kit.SgTheme.faint
+              font.family: Kit.SgTheme.font
+              font.pixelSize: 12
+              font.weight: Font.Medium
+            }
             Item {
-              id: lifeBlock
-              anchors.horizontalCenter: parent.horizontalCenter
-              width: gridColumn.width
-              height: Math.max(lifeLabel.implicitHeight, Style.space(10))
-
-              Text {
-                id: lifeLabel
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                text: "LIFE"
-                color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.55)
-                font.family: root.contentFontFamily
-                font.pixelSize: Style.font.bodySmall
-                font.weight: Font.Medium
-              }
-
-              Text {
-                id: lifePercent
-                textFormat: Text.PlainText
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.lifeDonePercent + "%"
-                color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.55)
-                font.family: root.contentFontFamily
-                font.pixelSize: Style.font.bodySmall
-              }
-
+              width: parent.width
+              height: 34
+              readonly property bool has: !!root.nextReminder
               Rectangle {
-                anchors.left: lifeLabel.right
-                anchors.right: lifePercent.left
-                anchors.leftMargin: Style.space(12)
-                anchors.rightMargin: Style.space(12)
-                anchors.verticalCenter: parent.verticalCenter
-                height: Style.space(3)
-                radius: height / 2
-                color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.1)
-
-                Rectangle {
-                  width: Math.round(parent.width * root.lifeDone)
-                  height: parent.height
-                  radius: parent.radius
-                  color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.5)
-
-                  Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                }
-              }
-
-              TapHandler {
-                onDoubleTapped: root.clearLife()
-              }
-
-              MouseArea {
-                id: lifeMouse
                 anchors.fill: parent
-                hoverEnabled: true
-                acceptedButtons: Qt.NoButton
-
-                PanelToolTip {
-                  visible: lifeMouse.containsMouse
-                  text: "Memento Mori"
-                  fontFamily: root.contentFontFamily
+                radius: Kit.SgTheme.radius
+                visible: (root.solid && parent.has) || reminderMouse.containsMouse
+                color: parent.has ? Kit.SgTheme.ctlFill : Kit.SgTheme.ghostHover
+                border.width: parent.has ? 1 : 0
+                border.color: Kit.SgTheme.ctlBorder
+                Kit.SolidEdge { shown: parent.visible && parent.border.width > 0; edgeColor: "transparent"; rimColor: Kit.SgTheme.ctlTop }
+              }
+              Row {
+                x: root.solid ? 8 : Style.space(3)
+                width: parent.width - 2 * x
+                height: parent.height
+                spacing: 10
+                Kit.SgIcon {
+                  anchors.verticalCenter: parent.verticalCenter
+                  name: root.nextReminder ? "bell" : "plus"
+                  color: root.solid ? (root.nextReminder ? Kit.SgTheme.text : Kit.SgTheme.muted) : Commons.Color.accent
                 }
+                Text {
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: parent.width - 26 - (reminderTime.visible ? reminderTime.width + 10 : 0)
+                  text: root.nextReminder ? String(root.nextReminder.label || "Reminder") : "Set a reminder"
+                  textFormat: Text.PlainText
+                  elide: Text.ElideRight
+                  color: root.nextReminder ? Kit.SgTheme.text : Kit.SgTheme.textSoft
+                  font.family: Kit.SgTheme.font
+                  font.pixelSize: 13
+                  font.weight: Font.Medium
+                }
+                Text {
+                  id: reminderTime
+                  visible: !!root.nextReminder
+                  anchors.verticalCenter: parent.verticalCenter
+                  readonly property date due: root.nextReminder ? new Date(Number(root.nextReminder.at) * 1000) : root.today
+                  text: root.nextReminder ? Qt.formatDateTime(due, Model.keyForDate(due) === root.todayKey ? "h:mm AP" : "MMM d  h:mm AP") : ""
+                  textFormat: Text.PlainText
+                  color: Kit.SgTheme.muted
+                  font.family: Kit.SgTheme.mono
+                  font.pixelSize: 11
+                }
+              }
+              MouseArea {
+                id: reminderMouse
+                anchors.fill: parent
+                enabled: !parent.has
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.setReminder()
               }
             }
           }
-
         }
       }
+    }
+  }
+
+  // Small month steps stay aligned to the right edge of the day grid.
+  component MonthStep: Item {
+    id: stepBtn
+    property string icon: ""
+    property int step: 1
+    width: 24
+    height: 24
+    Rectangle {
+      anchors.fill: parent
+      radius: root.solid ? 7 : Kit.SgTheme.radiusSmall
+      color: stepMouse.containsMouse ? Kit.SgTheme.ghostHover : "transparent"
+    }
+    Kit.SgIcon {
+      anchors.centerIn: parent
+      name: stepBtn.icon
+      size: 14
+      color: stepMouse.containsMouse ? Kit.SgTheme.text : Kit.SgTheme.muted
+    }
+    MouseArea {
+      id: stepMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: root.moveMonth(stepBtn.step)
     }
   }
 }

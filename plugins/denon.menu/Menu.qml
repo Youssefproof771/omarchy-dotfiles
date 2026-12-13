@@ -1,3 +1,4 @@
+import "../denon.bar/panels" as Geometry
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -36,7 +37,7 @@ Item {
       root.openDmenu(payload)
     } else {
       root.openRoute(payload.initialMenu || payload.menu || "root")
-      root.hoverOpened = payload.hover === true && root.attached && root.opened
+      root.hoverOpened = payload.hover === true && root.attached && root.opened && !root.paletteActive
     }
   }
 
@@ -59,7 +60,7 @@ Item {
 
   // Glass surfaces: the menu speaks the bar's sans instead of monospace;
   // nerd-font glyphs keep the monospace family via iconFamily.
-  property string fontFamily: "Adwaita Sans"
+  property string fontFamily: Geometry.SgTheme.font
   property string iconFamily: Style.font.menuFamily
   // JSONC menu definitions. The shell parses both at startup and merges
   // the user file on top of the defaults, so the keybind → IPC → visible
@@ -72,6 +73,9 @@ Item {
   property var userMenuItems: []
   property bool opened: false
   property string mode: "menu"
+  // "picker" is a detour from Tide. A directly summoned picker belongs to
+  // the palette and closes normally when the user backs out.
+  readonly property bool paletteActive: mode === "palette" || mode === "picker"
   readonly property bool dmenuActive: mode === "select" || mode === "input"
   property string dmenuPrompt: ""
   property var dmenuOptions: []
@@ -130,7 +134,7 @@ Item {
   // prompt, hairline icons, an accent bar + accent text for the selection,
   // nothing boxed. Top-level sections get Lucide line icons (icons/); deeper
   // rows keep their glyphs, drawn bare.
-  readonly property bool tide: attached
+  readonly property bool tide: !!shellBar
   // id → icon file stem in icons/. Omarchy 4.5 renamed Style to Appearance;
   // both names draw the same icon.
   readonly property var lineIcons: ({ apps: "apps", learn: "learn", trigger: "trigger", style: "style", appearance: "style", setup: "setup", install: "install", remove: "remove", update: "update", about: "about", system: "system", paper: "paper" })
@@ -145,7 +149,7 @@ Item {
   property var selectedBorderSpec: Border.surfaceSpec("menu", "selected-border", selectedBorder, 0)
   readonly property real rowReservedBorderLeft: Border.left(selectedBorderSpec)
   readonly property real rowReservedBorderRight: Border.right(selectedBorderSpec)
-  readonly property int cornerRadius: Style.space(18)
+  readonly property int cornerRadius: Geometry.DesktopShape.panel(Style.space(18))
   property int contentMargin: Style.space(8)
   property int headerHeight: tide && !dmenuActive ? Style.space(56) : Math.max(Style.space(34), Style.font.title + Style.spacing.controlPaddingY * 2)
   property int contentSpacing: Style.spacing.md
@@ -698,6 +702,12 @@ Item {
 
     if (!root.rowsLoaded) return
 
+    if (root.paletteActive) {
+      if (!root.item(root.activeMenu)) root.activeMenu = "root"
+      palette.rebuild()
+      return
+    }
+
     var active = root.item(root.activeMenu) ? root.activeMenu : "root"
     root.activeMenu = active
     var rows = []
@@ -859,8 +869,12 @@ Item {
     if (!root.rowSelectable(index)) return
 
     var row = displayModel.get(index)
-    if (row.kind === "menu" || row.kind === "link") {
-      root.setActiveMenu(row.target || row.itemId, true, fromPointer)
+    var target = row.target || row.itemId
+    var picker = root.pickerFor(target)
+    if (picker) {
+      root.showPalette(picker)
+    } else if (row.kind === "menu" || row.kind === "link") {
+      root.setActiveMenu(target, true, fromPointer)
     } else if (row.kind === "app") {
       var appId = row.appId
       var label = row.label
@@ -921,9 +935,42 @@ Item {
     filterText = ""
   }
 
-  function openExistingMenu(initialMenu) {
-    requestSerial += 1
+  function pickerFor(id) {
+    var match = /^(?:appearance|style)\.(theme|font)$/.exec(id)
+    if (!match) return ""
+    var overrides = MenuModel.remapRenamedSections(root.defaultMenuItems, root.userMenuItems)
+    for (var i = 0; i < overrides.length; i++)
+      if (overrides[i].id === id && overrides[i].action) return ""
+    return match[1]
+  }
+
+  function quickControls() {
+    if (root.dmenuActive || root.deleteConfirmOpen || !palette.settingsFromPlugin) return
+    root.cancel()
+    Quickshell.execDetached(["omarchy-shell", "denon.settings", "page", "controls"])
+  }
+
+  function showPalette(picker) {
+    hoverOpened = false
+    mode = picker ? "picker" : "palette"
+    if (!picker) {
+      // Global search continues any text already typed in the drawer.
+      activeMenu = "root"
+      navStack = []
+    }
+    palette.opened(picker)
+  }
+
+  function returnToTide() {
     mode = "menu"
+    root.rebuildDisplay()
+    Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+  }
+
+  function openExistingMenu(initialMenu, initialPicker) {
+    requestSerial += 1
+    if (!initialPicker) initialPicker = root.pickerFor(initialMenu)
+    mode = attached && !initialPicker ? "menu" : "palette"
     requestActive = false
     selectionFile = ""
     doneFile = ""
@@ -942,7 +989,8 @@ Item {
     // their icons. Refresh here even when the desktop entry list did not change.
     if (root.appLibrary) root.appLibrary.refreshIcons()
 
-    Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+    if (root.paletteActive) palette.opened(initialPicker || "")
+    else Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
 
   function openDmenu(payload) {
@@ -985,6 +1033,13 @@ Item {
     // If the resolved id is an action (i.e. the user invoked an alias for
     // a leaf, e.g. `omarchy menu summon screenrecord-stop`), run it directly
     // instead of opening an action with no children.
+    // The theme route (Super Shift Ctrl Space) opens the palette's theme
+    // picker instead of the stock image picker.
+    if (root.pickerFor(id) === "theme") {
+      root.pendingInitialMenu = "root"
+      root.openExistingMenu("root", "theme")
+      return "ok"
+    }
     if (entry && entry.kind === "action" && entry.action) {
       root.cancel()
       root.runAction(entry.action)
@@ -1152,18 +1207,13 @@ Item {
   PanelWindow {
     id: panel
     readonly property bool want: root.opened && root.rowsLoaded
-    // Attached: the exact motion of the rail drawers (PanelHost) turned to
-    // face up — the drawer pops out of the bottom frame edge, growing from
-    // 82 % to full height off that edge and 94 % to full width about its
-    // centre on a 420 ms OutBack (overshoot 1.25), fading in as it goes;
-    // it tucks back in 150 ms. Interruptible: the Behavior retargets.
+    // Open from the same frame edge as the drawer. Keep reversals interruptible.
     property real reveal: want ? 1 : 0
     Behavior on reveal {
       enabled: root.attached
       NumberAnimation {
-        duration: panel.want ? 420 : 150
-        easing.type: panel.want ? Easing.OutBack : Easing.InCubic
-        easing.overshoot: 1.25
+        duration: Style.duration(panel.want ? 235 : 135)
+        easing.type: Easing.OutCubic
       }
     }
     readonly property real popY: 0.82 + 0.18 * reveal
@@ -1213,13 +1263,13 @@ Item {
       spread: -6
       color: Qt.rgba(0, 0, 0, Commons.Color.background.hslLightness > 0.5 ? 0.16 : 0.4)
       opacity: card.opacity
-      visible: card.visible && !root.attached
+      visible: card.visible && !root.attached && root.dmenuActive
     }
 
     // Hover session: the card plus the frame strip beneath it.
     Item {
       id: hoverZone
-      visible: root.attached
+      visible: root.attached && !root.paletteActive
       x: card.x - Style.space(12)
       y: card.y - Style.space(12)
       width: card.width + Style.space(24)
@@ -1238,12 +1288,13 @@ Item {
     Item {
       id: stage
       width: panel.width
-      height: root.attached ? panel.height - root.shellBar.frameThickness : panel.height
+      // A bottom rail is thicker than the frame: rise from its inner edge.
+      height: root.attached ? panel.height - root.shellBar.edgeThickness("bottom") : panel.height
       clip: root.attached
 
     Shape {
       id: drawerShape
-      visible: root.attached
+      visible: root.attached && !root.paletteActive
       anchors.fill: parent
       preferredRendererType: Shape.CurveRenderer
       readonly property real x0: card.x
@@ -1256,7 +1307,7 @@ Item {
       readonly property real topY: card.y
       readonly property real bottomY: stage.height
       readonly property real r: Style.space(28)
-      readonly property real n: Style.space(20)
+      readonly property real n: Geometry.DesktopShape.panel(Style.space(20))
       ShapePath {
         fillColor: root.attached ? root.shellBar.shellSurface : "transparent"
         strokeWidth: -1
@@ -1275,9 +1326,9 @@ Item {
 
     BorderSurface {
       id: card
+      visible: !root.paletteActive
       readonly property real holeCenter: root.attached
-        ? (root.shellBar.position === "right" ? root.shellBar.frameThickness + (panel.width - root.shellBar.railWidth - root.shellBar.frameThickness) / 2
-                                              : root.shellBar.railWidth + (panel.width - root.shellBar.railWidth - root.shellBar.frameThickness) / 2)
+        ? root.shellBar.edgeThickness("left") + (panel.width - root.shellBar.edgeThickness("left") - root.shellBar.edgeThickness("right")) / 2
         : panel.width / 2
       readonly property real fullHeight: root.attached
         ? Math.min(root.cardHeight + Style.space(8), Math.round(stage.height * 0.78))
@@ -1288,9 +1339,9 @@ Item {
       // instead of snapping its top edge (only while it is fully out).
       Behavior on height {
         enabled: root.attached && panel.want && panel.reveal > 0.98
-        NumberAnimation { duration: 230; easing.type: Easing.OutCubic }
+        NumberAnimation { duration: Style.duration(190); easing.type: Easing.OutCubic }
       }
-      radius: root.attached ? Style.space(28) : root.cornerRadius
+      radius: root.attached ? Geometry.DesktopShape.panel(Style.space(28)) : root.cornerRadius
       x: Math.round(holeCenter - width / 2)
       y: root.attached ? stage.height - height : panel.effectiveCardTop
       transform: Scale {
@@ -1318,7 +1369,13 @@ Item {
             return
           }
 
-          if (event.key === Qt.Key_Delete) {
+          if (!root.dmenuActive && event.key === Qt.Key_Comma && event.modifiers === Qt.ControlModifier) {
+            root.quickControls()
+            event.accepted = true
+          } else if (!root.dmenuActive && event.key === Qt.Key_K && event.modifiers === Qt.ControlModifier) {
+            root.showPalette("")
+            event.accepted = true
+          } else if (event.key === Qt.Key_Delete) {
             root.requestDeleteSelected()
             event.accepted = true
           } else if (event.key === Qt.Key_Escape) {
@@ -1421,16 +1478,30 @@ Item {
             font.letterSpacing: 1.2
           }
 
+          Geometry.SgButton {
+            id: controlsButton
+            visible: palette.settingsFromPlugin && root.attached && !root.dmenuActive && root.activeMenu === "root" && !root.filterText
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            kind: "ghost"
+            icon: "settings"
+            text: "Quick controls"
+            small: true
+            tooltip: "Open Quick controls"
+            tooltipShortcut: "Ctrl+,"
+            Accessible.name: "Open Quick controls"
+            onClicked: root.quickControls()
+          }
           Text {
             id: promptText
             readonly property bool tideHeader: root.tide && !root.dmenuActive
             readonly property string menuTitle: root.activeMenu === "root" ? root.brandName : ((root.item(root.activeMenu) ? (root.item(root.activeMenu).title || root.item(root.activeMenu).label) : "")).replace(/…$/, "")
             textFormat: Text.PlainText
             anchors.left: searchGlyph.visible ? searchGlyph.right : parent.left
-            anchors.right: headerBadge.visible ? headerBadge.left : parent.right
+            anchors.right: controlsButton.visible ? controlsButton.left : headerBadge.visible ? headerBadge.left : parent.right
             anchors.verticalCenter: parent.verticalCenter
             text: root.filterText || (root.dmenuActive ? (root.dmenuPrompt + "…")
-              : tideHeader ? (root.activeMenu === "root" ? "What do you need?" : menuTitle)
+              : tideHeader ? (root.activeMenu === "root" && menuTitle === "OMARCHY" ? "What do you need?" : menuTitle)
               : ("Search " + menuTitle + "…"))
             anchors.leftMargin: tideHeader ? Style.space(4) : Style.space(10)
             anchors.rightMargin: Style.space(tideHeader ? 24 : 10)
@@ -1453,7 +1524,7 @@ Item {
             radius: 1
             color: root.tideAccent
             SequentialAnimation on opacity {
-              running: promptText.tideHeader && panel.want
+              running: promptText.tideHeader && panel.want && !Style.reduceMotion
               loops: Animation.Infinite
               NumberAnimation { to: 1; duration: 80 }
               PauseAnimation { duration: 560 }
@@ -1535,7 +1606,7 @@ Item {
               readonly property bool lineIcon: root.tide && !row.isApp && !!root.lineIcons[row.itemId]
               readonly property real iconLeft: root.tide ? Style.space(12) : root.rowReservedBorderLeft + Style.space(6)
 
-              radius: Style.space(10)
+              radius: Geometry.DesktopShape.control(Style.space(10))
               color: root.tide ? "transparent" : (row.hasCursor ? root.selectedBackground : "transparent")
               borderSpec: root.tide ? Border.none() : (row.hasCursor ? root.selectedBorderSpec : Border.none())
 
@@ -1548,7 +1619,7 @@ Item {
                 color: root.tideAccent
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
-                Behavior on height { NumberAnimation { duration: 220; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.38, 1.21, 0.22, 1, 1, 1] } }
+                Behavior on height { NumberAnimation { duration: Style.duration(145); easing.type: Easing.OutCubic } }
               }
 
               // Glass: each icon sits in a small tile; the selected row lifts
@@ -1557,7 +1628,7 @@ Item {
                 visible: row.hasIcon && !root.tide
                 width: Style.space(28)
                 height: width
-                radius: Style.space(8)
+                radius: Geometry.DesktopShape.control(Style.space(8))
                 anchors.left: parent.left
                 anchors.leftMargin: root.rowReservedBorderLeft + Style.space(6)
                 anchors.verticalCenter: iconText.verticalCenter
@@ -1579,7 +1650,7 @@ Item {
                 verticalAlignment: Text.AlignVCenter
                 anchors.left: parent.left
                 anchors.leftMargin: row.iconLeft
-                Behavior on color { ColorAnimation { duration: 140 } }
+                Behavior on color { ColorAnimation { duration: Style.duration(115) } }
                 y: contentColumn.y + labelText.y + (labelText.height - height) / 2
               }
 
@@ -1603,7 +1674,7 @@ Item {
                 colorization: 1
                 colorizationColor: row.hasCursor ? root.tideAccent : root.foreground
                 opacity: row.hasCursor ? 1 : 0.7
-                Behavior on colorizationColor { ColorAnimation { duration: 140 } }
+                Behavior on colorizationColor { ColorAnimation { duration: Style.duration(115) } }
               }
 
               Image {
@@ -1641,7 +1712,7 @@ Item {
                   font.family: root.fontFamily
                   font.pixelSize: root.tide ? Style.space(16) : Style.font.subtitle + 1
                   font.weight: root.tide ? (row.hasCursor ? Font.Medium : Font.Normal) : (row.hasCursor ? Font.DemiBold : Font.Medium)
-                  Behavior on color { enabled: root.tide; ColorAnimation { duration: 140 } }
+                  Behavior on color { enabled: root.tide; ColorAnimation { duration: Style.duration(115) } }
                   elide: Text.ElideRight
                 }
 
@@ -1701,6 +1772,7 @@ Item {
                 onPositionChanged: function(mouse) {
                   root.selectFromPointer(row.index, row, mouse)
                 }
+                onPressed: root.hoverOpened = false
                 onClicked: {
                   if (row.disabled) return
                   root.cursorActive = true
@@ -1788,7 +1860,28 @@ Item {
             color: Util.alpha(root.foreground, root.tide ? 0.12 : 0.08)
           }
 
+          Text {
+            anchors.right: parent.right
+            anchors.rightMargin: Style.space(10)
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenterOffset: Style.space(2)
+            visible: !root.dmenuActive && parent.width > keyHints.width + implicitWidth + Style.space(36)
+            text: "Ctrl K   palette"
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            color: paletteButton.containsMouse ? root.tideAccent : Util.alpha(root.foreground, 0.65)
+            MouseArea {
+              id: paletteButton
+              anchors.fill: parent
+              anchors.margins: -Style.space(5)
+              cursorShape: Qt.PointingHandCursor
+              hoverEnabled: true
+              onClicked: root.showPalette("")
+            }
+          }
+
           Row {
+            id: keyHints
             anchors.left: parent.left
             anchors.leftMargin: Style.space(10)
             anchors.verticalCenter: parent.verticalCenter
@@ -1807,7 +1900,7 @@ Item {
                 Rectangle {
                   width: keyText.implicitWidth + Style.space(10)
                   height: keyText.implicitHeight + Style.space(2)
-                  radius: Style.space(4)
+                  radius: Geometry.DesktopShape.control(Style.space(4))
                   anchors.verticalCenter: parent.verticalCenter
                   color: Util.alpha(root.foreground, 0.07)
 
@@ -1838,5 +1931,12 @@ Item {
       }
     }
     }  // stage
+
+    // Ctrl+K opens search. The same surface hosts the theme and font pickers.
+    CommandPalette {
+      id: palette
+      menu: root
+      visible: root.paletteActive
+    }
   }
 }

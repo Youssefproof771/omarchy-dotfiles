@@ -13,6 +13,7 @@ import qs.Ui
 import "BarModel.js" as BarModel
 // Shared with every denon.* plugin panel: one PanelMotion, one PanelHost.
 import "../denon.bar/panels" as Motion
+import "../denon.bar/panels/RailPresets.js" as RailPresets
 
 Item {
   id: root
@@ -45,6 +46,13 @@ Item {
   // killing the entire shell. Hidden panels stay mapped but park off-screen
   // without an exclusion zone; updated by the FileView watcher further down.
   property bool barHidden: false
+  // True while Omarchy's screensaver is mapped. It is fullscreen on a special
+  // workspace, which Hyprland does not let cover Top-layer surfaces, so the
+  // shell hides its visuals itself. Unlike barHidden it keeps the exclusion
+  // zones, so windows behind the screensaver don't re-tile.
+  property var screensaverWindows: ({})
+  property bool screensaverUp: false
+  readonly property bool barParked: barHidden || screensaverUp
   property string home: Quickshell.env("HOME")
   property string stateHome: home + "/.local/state"
   property string omarchyConfigDir: home + "/.config/omarchy"
@@ -78,7 +86,7 @@ Item {
   property int barConfigSerial: 0
   property string position: "top"
   // A compact sans-serif face for the bar; icon glyphs use fontconfig fallback.
-  property string fontFamily: "Adwaita Sans"
+  property string fontFamily: Motion.SolidGlass.family
   // Bound to the central Color singleton so the bar tracks shell.toml's
   // [bar] section. Property names kept for the rest of this file's bindings.
   // Light themes: the white lift (meant to make dark-theme text glow) would wash dark
@@ -155,6 +163,23 @@ Item {
     onFileChanged: reload()
     onLoaded: { try { root.depthSettings = JSON.parse(text()) } catch (e) { root.depthSettings = {} } }
   }
+  // Rail motion (Studio > Rail): how the rail travels when you drag it to
+  // another edge. Any preset but Snap lifts it off its edge and slides it
+  // round the frame (RailBody + RailSurface in ../denon.bar/panels).
+  property var railSettings: RailPresets.resolve({})
+  FileView {
+    path: Quickshell.env("HOME") + "/.config/omarchy/rail-motion.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: { try { root.railSettings = RailPresets.resolve(JSON.parse(text())) } catch (e) { root.railSettings = RailPresets.resolve({}) } }
+    onLoadFailed: root.railSettings = RailPresets.resolve({})
+  }
+  readonly property bool fluidMove: shellMode && !Style.reduceMotion && railSettings.preset !== "snap"
+  // True while the moving rail is drawn instead of the resting shell.
+  property bool railLifted: false
+  property string railScreenName: ""
+  property string railCommitEdge: ""
   property color urgent: Commons.Color.bar.active
 
   Behavior on barForeground { enabled: root.foregroundAnimationEnabled; ColorAnimation { duration: 420; easing.type: Easing.InOutCubic } }
@@ -601,14 +626,31 @@ Item {
     barMoveScreen = window ? window.screen : null
     barMoveCandidate = position
     barMoveActive = true
+    if (fluidMove && barMoveScreen && !railBody.active && !railSnapping) {
+      railFirstPoint = null
+      railPendingLand = ""
+      snapshotRail(window, barMoveScreen, function() {
+        railBody.lift(position)
+        var p0 = railFirstPoint || railLastPoint
+        if (p0) railBody.grab(railBody.pointU(p0.x, p0.y, position))
+        if (railPendingLand !== "") { railBody.land(railPendingLand); railPendingLand = "" }
+        else if (railLastPoint) railBody.follow(railBody.pointU(railLastPoint.x, railLastPoint.y, barMoveCandidate || position))
+      })
+    }
   }
 
   function updateBarMove(screenPoint) {
     if (!barMoveActive || !barMoveScreen) return
     barMoveCandidate = nearestScreenEdge(screenPoint, barMoveScreen)
+    railLastPoint = { x: screenPoint.x, y: screenPoint.y }
+    if (!railFirstPoint) railFirstPoint = railLastPoint
+    if (railBody.active) railBody.follow(railBody.pointU(screenPoint.x, screenPoint.y, barMoveCandidate))
   }
 
   function clearBarMove() {
+    // A cancelled drag (grab lost) slides back home.
+    if (railBody.active && railBody.mode === "drag") railBody.land(position)
+    else if (railSnapping && railPendingLand === "") railPendingLand = position
     barMoveActive = false
     barMoveCandidate = ""
     barMoveWindow = null
@@ -617,6 +659,17 @@ Item {
 
   function finishBarMove() {
     var edge = barMoveCandidate
+    if (railBody.active && railBody.mode === "drag") {
+      railBody.land(edge || position)
+      clearBarMove()
+      return
+    }
+    // Let go before the snapshot was ready: land as soon as it is.
+    if (railSnapping) {
+      railPendingLand = edge || position
+      clearBarMove()
+      return
+    }
     if (!barMoveActive || !edge || edge === position) {
       clearBarMove()
       return
@@ -624,6 +677,118 @@ Item {
 
     clearBarMove()
     setBarPosition(edge)
+  }
+
+  // ── Fluid rail move ──────────────────────────────────────────────────
+  // The bar keeps its look while it travels: a snapshot of its window (strip
+  // + widgets) rides the track in the overlay, carried on a slippery film.
+  property var railGrab: null
+  property url railGrabUrl: ""
+  property bool railSnapping: false
+  property var railFirstPoint: null
+  property var railLastPoint: null
+  property string railPendingLand: ""
+  // Widgets fade in after a move to a new edge; elsewhere they swap instantly.
+  property bool railFadeIn: false
+  function barWindowFor(screenName) {
+    for (var i = 0; i < moduleSlots.length; ++i) {
+      var w = slotWindow(moduleSlots[i])
+      if (w && w.screen && w.screen.name === screenName) return w
+    }
+    return null
+  }
+  // Where the snapshot sits inside its bar window, as a share of the window
+  // (x, y, w, h): the shader needs it to place the widgets on the track.
+  property rect railTexRect: Qt.rect(0, 0, 1, 1)
+  function snapshotRail(window, screen, then) {
+    var item = window && window.captureItem ? window.captureItem : null
+    if (item && window.contentItem && window.contentItem.width > 0 && window.contentItem.height > 0) {
+      var cw = window.contentItem.width, ch = window.contentItem.height
+      var pos = item.mapToItem(window.contentItem, 0, 0)
+      railTexRect = Qt.rect(pos.x / cw, pos.y / ch, item.width / cw, item.height / ch)
+    }
+    if (!item || typeof item.grabToImage !== "function") { railGrabUrl = ""; startRail(screen); then(); return }
+    railSnapping = true
+    var dpr = screen && screen.devicePixelRatio > 0 ? screen.devicePixelRatio : 1
+    var ok = item.grabToImage(function(result) {
+      root.railGrab = result
+      root.railGrabUrl = result ? result.url : ""
+      root.railSnapping = false
+      root.startRail(screen)
+      then()
+    }, Qt.size(Math.ceil(item.width * dpr), Math.ceil(item.height * dpr)))
+    if (!ok) { railSnapping = false; railGrabUrl = ""; startRail(screen); then() }
+  }
+  function openRailSettings() {
+    Quickshell.execDetached(["omarchy-shell", "denon.studio.page", "show", "rail"])
+  }
+  function startRail(screen) {
+    Motion.PanelMotion.close()
+    railScreenName = screen.name
+    railBody.screenW = screen.width
+    railBody.screenH = screen.height
+    railCommitEdge = ""
+    railHideTimer.stop()
+    railUnliftTimer.stop()
+    // One frame for the moving rail to draw before the resting one goes.
+    railLiftTimer.restart()
+  }
+  function railLanded(edge) {
+    if (edge !== position) {
+      railCommitEdge = edge
+      railCommitTimeout.restart()
+      setBarPosition(edge)
+    } else {
+      railUnliftTimer.interval = 16
+      railUnliftTimer.restart()
+    }
+  }
+  function railPositionChanged() {
+    if (railCommitEdge === "" || position !== railCommitEdge) return
+    railCommitTimeout.stop()
+    // Let the rail window re-anchor and lay out on its new edge first.
+    railUnliftTimer.interval = 220
+    railUnliftTimer.restart()
+  }
+  function previewRail() {
+    if (Style.reduceMotion) return "animations disabled"
+    if (railBody.active || !shellMode) return "busy"
+    var name = Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""
+    var screens = Quickshell.screens, screen = screens[0]
+    for (var i = 0; i < screens.length; ++i) if (screens[i].name === name) screen = screens[i]
+    if (!screen) return "no screen"
+    snapshotRail(barWindowFor(screen.name), screen, function() { railBody.trip(position) })
+    return "ok"
+  }
+  Motion.RailBody {
+    id: railBody
+    frame: root.frameThickness
+    rail: root.railWidth
+    settings: root.railSettings
+    onLanded: function(edge) { root.railLanded(edge) }
+  }
+  // Two frames for the travelling bar (and its snapshot) to draw before the
+  // resting one goes, so there is never a frame with neither.
+  Timer { id: railLiftTimer; interval: 40; onTriggered: if (railBody.active) root.railLifted = true }
+  Timer { id: railCommitTimeout; interval: 1500; onTriggered: { root.railUnliftTimer.interval = 16; root.railUnliftTimer.restart() } }
+  property alias railUnliftTimer: railUnliftTimerItem
+  Timer {
+    id: railUnliftTimerItem
+    interval: 16
+    onTriggered: {
+      root.railFadeIn = root.railCommitEdge !== ""
+      root.railLifted = false
+      root.railCommitEdge = ""
+      railHideTimer.restart()
+    }
+  }
+  // The resting shell is back on screen; drop the moving one a beat later
+  // so there is never a frame with neither.
+  Timer { id: railHideTimer; interval: 70; onTriggered: { railBody.stop(); root.railScreenName = ""; root.railGrab = null; root.railGrabUrl = ""; railFadeReset.restart() } }
+  Timer { id: railFadeReset; interval: 260; onTriggered: root.railFadeIn = false }
+  IpcHandler {
+    target: "denon.shell.rail"
+    function preview(): string { return root.previewRail() }
   }
 
   function setBarPosition(value) {
@@ -670,22 +835,30 @@ Item {
   readonly property int floatingSideGap: 16
 
   // ── Pebble Shell ─────────────────────────────────────────────────────
-  // A vertical bar becomes a flush rail that continues as a thin frame
-  // around the whole screen. The rail window only hosts widgets; the frame
-  // window draws rail + frame as ONE shape, so there is no seam and one
-  // translucent fill (no double alpha where pieces meet).
-  readonly property bool shellMode: vertical
+  // The bar becomes a flush rail on whichever edge it sits (left, right, top
+  // or bottom) that continues as a thin frame around the whole screen. The
+  // rail window only hosts widgets; the frame window draws rail + frame as
+  // ONE shape, so there is no seam and one translucent fill (no double alpha
+  // where pieces meet). On a top or bottom edge the rail lays its widgets out
+  // in a row, in the same compact rail language as the side rail.
+  readonly property bool shellMode: true
   readonly property int railWidth: 44
   readonly property int frameThickness: 10
   // Concentric corners: the frame's inner radius = window rounding + gaps_out,
   // read live from Hyprland so the shell follows looknfeel.lua.
   property int hyprRounding: 14
   property int hyprGapsOut: 16
-  readonly property int innerRadius: hyprRounding + hyprGapsOut
+  readonly property int innerRadius: Motion.DesktopShape.original ? hyprRounding + hyprGapsOut : Motion.DesktopShape.radius("frame", Motion.DesktopShape.windowBaseline + hyprGapsOut)
   readonly property int crossSize: shellMode ? railWidth : barSize
+  // The shell's thickness on one screen edge: the rail's on its own edge,
+  // the frame's on the other three.
+  function edgeThickness(edge) { return edge === position ? railWidth : frameThickness }
   // Glassy (4.5 background) drops to the plain frost tint, which stays above
   // the frosted rules' ignore_alpha (0.4) so the rail keeps its blur.
-  readonly property color shellSurface: transparent ? "transparent" : glassy ? frostedBackground : pebble ? pebbleBackground : recessedBackground
+  // Solid Glass: the shell is the sidebar, a pane standing on its edge. Its
+  // fill is the material's, above the blur ignore_alpha like the others.
+  readonly property bool solid: Motion.SolidGlass.on
+  readonly property color shellSurface: transparent ? "transparent" : solid ? Motion.SolidGlass.sidebar : glassy ? frostedBackground : pebble ? pebbleBackground : recessedBackground
 
   Process {
     id: hyprLookProbe
@@ -706,6 +879,34 @@ Item {
   Connections {
     target: Hyprland
     function onRawEvent(event) { if (event.name === "configreloaded") hyprLookProbe.running = true }
+  }
+
+  // openwindow data is "address,workspace,class,title"; closewindow is "address".
+  function setScreensaverWindow(address, present) {
+    var next = Object.assign({}, root.screensaverWindows)
+    if (present) next[address] = true
+    else delete next[address]
+    root.screensaverWindows = next
+    root.screensaverUp = Object.keys(next).length > 0
+  }
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      var name = String(event.name)
+      if (name !== "openwindow" && name !== "closewindow") return
+      var parts = String(event.data).split(",")
+      if (name === "openwindow") {
+        if (parts[2] === "org.omarchy.screensaver") root.setScreensaverWindow(parts[0], true)
+      } else if (root.screensaverWindows[parts[0]]) {
+        root.setScreensaverWindow(parts[0], false)
+      }
+    }
+  }
+  // Seed on load, in case the shell (re)starts while the screensaver is up.
+  Process {
+    running: true
+    command: ["bash", "-c", "hyprctl clients -j | jq -r '.[] | select(.mapped and .class == \"org.omarchy.screensaver\") | .address | ltrimstr(\"0x\")'"]
+    stdout: SplitParser { onRead: function(line) { var a = String(line).trim(); if (a) root.setScreensaverWindow(a, true) } }
   }
 
   function normalizePosition(value) {
@@ -781,11 +982,7 @@ Item {
     }
   }
 
-  onBarConfigChanged: {
-    applyBarConfig()
-    console.log("Floating bar config:", JSON.stringify(barConfig), "widgets:", Object.keys(barWidgetRegistry.widgets || {}).length)
-  }
-  onBarWidgetRegistryChanged: console.log("Floating bar registry:", Object.keys(barWidgetRegistry.widgets || {}).length)
+  onBarConfigChanged: applyBarConfig()
 
   function layoutEntries(region) {
     var serial = barConfigSerial
@@ -1280,7 +1477,7 @@ Item {
   }
 
   onRequestedTransparentChanged: scheduleTransparentForegroundRefresh()
-  onPositionChanged: scheduleTransparentForegroundRefresh()
+  onPositionChanged: { scheduleTransparentForegroundRefresh(); railPositionChanged() }
   onThemeForegroundChanged: scheduleTransparentForegroundRefresh()
   onThemeContrastForegroundChanged: scheduleTransparentForegroundRefresh()
 
@@ -1426,7 +1623,7 @@ Item {
   }
 
   // Bottom-edge hover: resting the pointer on the middle of the bottom frame
-  // pops the menu out of it (Omacale's launcher trigger). A click opens
+  // pops the desktop menu out of it (Omacale's launcher trigger). A click opens
   // it at once. Summoned with hover:true so the menu tucks itself away again
   // when the pointer leaves, unless you start typing or click in it.
   Variants {
@@ -1447,10 +1644,54 @@ Item {
       Item {
         id: reserveSet
         required property var modelData
-        ShellReserve { screen: reserveSet.modelData; edge: root.position === "right" ? "right" : "left"; size: root.railWidth }
-        ShellReserve { screen: reserveSet.modelData; edge: "top" }
-        ShellReserve { screen: reserveSet.modelData; edge: root.position === "left" ? "right" : "left" }
-        ShellReserve { screen: reserveSet.modelData; edge: "bottom" }
+        ShellReserve { screen: reserveSet.modelData; edge: "left"; size: root.edgeThickness("left") }
+        ShellReserve { screen: reserveSet.modelData; edge: "top"; size: root.edgeThickness("top") }
+        ShellReserve { screen: reserveSet.modelData; edge: "right"; size: root.edgeThickness("right") }
+        ShellReserve { screen: reserveSet.modelData; edge: "bottom"; size: root.edgeThickness("bottom") }
+      }
+    }
+  }
+
+  // The moving rail: the whole shell band drawn over everything while the
+  // rail travels. Same namespace as the resting shell so Hyprland frosts it
+  // the same way (denon-frosted-shell in looknfeel.lua).
+  Variants {
+    model: Quickshell.screens
+
+    delegate: Component {
+      PanelWindow {
+        id: railWindow
+        required property var modelData
+        screen: modelData
+        visible: railBody.active && root.railScreenName === modelData.name
+        color: "transparent"
+        surfaceFormat.opaque: false
+        exclusionMode: ExclusionMode.Ignore
+        mask: Region {}
+        anchors { top: true; bottom: true; left: true; right: true }
+        WlrLayershell.namespace: "denon-shell"
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+
+        Image {
+          id: railSnap
+          visible: false
+          source: root.railGrabUrl
+          cache: false
+          asynchronous: false
+          smooth: true
+        }
+        Motion.RailSurface {
+          anchors.fill: parent
+          body: railBody
+          textureItem: root.railGrabUrl != "" && railSnap.status === Image.Ready ? railSnap : null
+          texRect: root.railTexRect
+          fillColor: root.shellSurface
+          filmTint: Commons.Color.accent
+          cornerRadius: root.innerRadius
+          rimTopColor: root.transparent ? "transparent" : root.solid ? Motion.SolidGlass.edge : root.pebble ? root.pebbleEdge : root.recessShadow
+          rimBottomColor: root.transparent ? "transparent" : root.solid ? Motion.SolidGlass.rim : root.pebble ? root.pebbleRim : root.recessLip
+        }
       }
     }
   }
@@ -1495,7 +1736,7 @@ Item {
     // Raised pills are true capsules (pebbles have round ends; a rounded
     // rectangle lit on top and shaded below reads lumpy). Recessed keeps the
     // softer rounded-rectangle cut. The shape morphs on a spring.
-    radius: raised ? height / 2 : Math.min(11, height / 2)
+    radius: Motion.DesktopShape.control(raised ? height / 2 : Math.min(11, height / 2))
     Behavior on radius { SpringAnimation { spring: 3; damping: 0.3; epsilon: 0.05 } }
     color: root.shellSurface
     antialiasing: true
@@ -1638,10 +1879,10 @@ Item {
   // Reserves the frame's thickness on one edge so windows stay inside it.
   component MenuEdge: PanelWindow {
     id: edgeWindow
-    readonly property real holeX: root.position !== "right" ? root.railWidth : root.frameThickness
-    readonly property real holeW: Math.max(0, (screen ? screen.width : 0) - root.railWidth - root.frameThickness)
+    readonly property real holeX: root.edgeThickness("left")
+    readonly property real holeW: Math.max(0, (screen ? screen.width : 0) - root.edgeThickness("left") - root.edgeThickness("right"))
     readonly property int stripWidth: Math.min(Style.space(520), Math.round(holeW * 0.5))
-    visible: !root.barHidden
+    visible: !root.barParked
     color: "transparent"
     surfaceFormat.opaque: false
     exclusionMode: ExclusionMode.Ignore
@@ -1649,7 +1890,9 @@ Item {
     anchors { bottom: true; left: true }
     margins.left: Math.round(holeX + (holeW - stripWidth) / 2)
     implicitWidth: stripWidth
-    implicitHeight: root.frameThickness
+    // A bottom rail carries widgets: there the trigger is only the last few
+    // pixels against the screen edge, where the pointer stops on its own.
+    implicitHeight: root.position === "bottom" ? Style.space(5) : root.frameThickness
     WlrLayershell.namespace: "denon-menu-edge"
     WlrLayershell.layer: WlrLayer.Top
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
@@ -1697,7 +1940,7 @@ Item {
   // Click-through (empty mask); the rail's widgets live in the bar window.
   component ShellFrame: PanelWindow {
     id: frameWindow
-    visible: !root.barHidden
+    visible: !root.barParked
     color: "transparent"
     surfaceFormat.opaque: false
     exclusionMode: ExclusionMode.Ignore
@@ -1709,16 +1952,16 @@ Item {
     WlrLayershell.layer: WlrLayer.Top
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
-    readonly property bool railLeft: root.position !== "right"
-    readonly property real holeX: railLeft ? root.railWidth : root.frameThickness
-    readonly property real holeY: root.frameThickness
-    readonly property real holeW: Math.max(0, width - root.railWidth - root.frameThickness)
-    readonly property real holeH: Math.max(0, height - 2 * root.frameThickness)
+    readonly property real holeX: root.edgeThickness("left")
+    readonly property real holeY: root.edgeThickness("top")
+    readonly property real holeW: Math.max(0, width - root.edgeThickness("left") - root.edgeThickness("right"))
+    readonly property real holeH: Math.max(0, height - root.edgeThickness("top") - root.edgeThickness("bottom"))
     readonly property real holeR: Math.min(root.innerRadius, holeW / 2, holeH / 2)
 
     Shape {
       anchors.fill: parent
       preferredRendererType: Shape.CurveRenderer
+      opacity: root.railLifted ? 0 : 1
       ShapePath {
         fillColor: root.shellSurface
         strokeWidth: -1
@@ -1728,7 +1971,12 @@ Item {
         // The rail strip is painted by the rail window itself (same layer, so
         // the two must not overlap or the rail's widgets could end up under
         // the frame). They meet edge to edge on whole pixels: no seam.
-        PathRectangle { x: frameWindow.railLeft ? root.railWidth : 0; y: 0; width: frameWindow.width - root.railWidth; height: frameWindow.height }
+        PathRectangle {
+          x: root.position === "left" ? root.railWidth : 0
+          y: root.position === "top" ? root.railWidth : 0
+          width: frameWindow.width - (root.vertical ? root.railWidth : 0)
+          height: frameWindow.height - (root.vertical ? 0 : root.railWidth)
+        }
         PathRectangle {
           x: frameWindow.holeX; y: frameWindow.holeY
           width: frameWindow.holeW; height: frameWindow.holeH
@@ -1741,15 +1989,17 @@ Item {
     // The hole's lip, lit from above like the pills: the underside of the
     // top frame is shaded, the top of the bottom frame catches the light.
     RimRing {
-      visible: !root.transparent
+      visible: !root.transparent && !root.railLifted
       x: frameWindow.holeX; y: frameWindow.holeY
       width: frameWindow.holeW; height: frameWindow.holeH
       radius: frameWindow.holeR
-      c0: root.pebble ? root.pebbleEdge : root.recessShadow
-      c1: root.pebble ? Qt.rgba(0, 0, 0, root.pebbleEdge.a * 0.4) : Qt.rgba(0, 0, 0, root.recessShadow.a * 0.4)
-      c2: "transparent"
-      c3: root.pebble ? Qt.rgba(1, 1, 1, root.pebbleRim.a * 0.35) : Qt.rgba(root.recessLip.r, root.recessLip.g, root.recessLip.b, root.recessLip.a * 0.35)
-      c4: root.pebble ? root.pebbleRim : root.recessLip
+      // Solid Glass: a hairline all round the hole, and the line of light on
+      // the one edge that faces up.
+      c0: root.solid ? Motion.SolidGlass.edge : root.pebble ? root.pebbleEdge : root.recessShadow
+      c1: root.solid ? Motion.SolidGlass.edge : root.pebble ? Qt.rgba(0, 0, 0, root.pebbleEdge.a * 0.4) : Qt.rgba(0, 0, 0, root.recessShadow.a * 0.4)
+      c2: root.solid ? Motion.SolidGlass.edge : "transparent"
+      c3: root.solid ? Motion.SolidGlass.edge : root.pebble ? Qt.rgba(1, 1, 1, root.pebbleRim.a * 0.35) : Qt.rgba(root.recessLip.r, root.recessLip.g, root.recessLip.b, root.recessLip.a * 0.35)
+      c4: root.solid ? Motion.SolidGlass.rim : root.pebble ? root.pebbleRim : root.recessLip
     }
   }
 
@@ -1771,11 +2021,13 @@ Item {
       window: barWindow
     }
 
+    // Shell: flush on its edge, the full length of the screen; hiding parks
+    // it its own thickness past that edge.
     margins {
-      top: root.shellMode ? 0 : root.position === "top" ? (root.barHidden ? -root.barSize : root.floatingEdgeGap) : (root.vertical ? root.floatingSideGap : 0)
-      bottom: root.shellMode ? 0 : root.position === "bottom" ? (root.barHidden ? -root.barSize : root.floatingEdgeGap) : (root.vertical ? root.floatingSideGap : 0)
-      left: root.position === "left" ? (root.barHidden ? -root.crossSize : root.shellMode ? 0 : root.floatingEdgeGap) : (!root.vertical ? root.floatingSideGap : 0)
-      right: root.position === "right" ? (root.barHidden ? -root.crossSize : root.shellMode ? 0 : root.floatingEdgeGap) : (!root.vertical ? root.floatingSideGap : 0)
+      top: root.shellMode ? (root.position === "top" && root.barParked ? -root.crossSize : 0) : root.position === "top" ? (root.barParked ? -root.barSize : root.floatingEdgeGap) : (root.vertical ? root.floatingSideGap : 0)
+      bottom: root.shellMode ? (root.position === "bottom" && root.barParked ? -root.crossSize : 0) : root.position === "bottom" ? (root.barParked ? -root.barSize : root.floatingEdgeGap) : (root.vertical ? root.floatingSideGap : 0)
+      left: root.position === "left" ? (root.barParked ? -root.crossSize : root.shellMode ? 0 : root.floatingEdgeGap) : (!root.vertical && !root.shellMode ? root.floatingSideGap : 0)
+      right: root.position === "right" ? (root.barParked ? -root.crossSize : root.shellMode ? 0 : root.floatingEdgeGap) : (!root.vertical && !root.shellMode ? root.floatingSideGap : 0)
     }
 
     anchors {
@@ -1786,7 +2038,7 @@ Item {
     }
 
     implicitWidth: root.vertical ? root.crossSize : 0
-    implicitHeight: root.vertical ? 0 : root.barSize
+    implicitHeight: root.vertical ? 0 : root.crossSize
     color: "transparent"
     surfaceFormat.opaque: false
     WlrLayershell.namespace: "omarchy-bar"
@@ -1801,6 +2053,7 @@ Item {
     // window paints the rest), lit from the screen edge by a faint sheen.
     Rectangle {
       visible: root.shellMode
+      opacity: root.railLifted ? 0 : 1
       anchors.fill: parent
       color: root.shellSurface
       Behavior on color { ColorAnimation { duration: 260; easing.type: Easing.OutCubic } }
@@ -1808,20 +2061,27 @@ Item {
         visible: root.pebble && !root.transparent
         anchors.fill: parent
         gradient: Gradient {
-          orientation: Gradient.Horizontal
-          GradientStop { position: root.position === "right" ? 1 : 0; color: Qt.rgba(1, 1, 1, root.pebbleSheen * (root.lightTheme ? 0.18 : 0.05)) }
-          GradientStop { position: root.position === "right" ? 0 : 1; color: "transparent" }
+          orientation: root.vertical ? Gradient.Horizontal : Gradient.Vertical
+          GradientStop { position: root.position === "right" || root.position === "bottom" ? 1 : 0; color: Qt.rgba(1, 1, 1, root.pebbleSheen * (root.lightTheme ? 0.18 : 0.05)) }
+          GradientStop { position: root.position === "right" || root.position === "bottom" ? 0 : 1; color: "transparent" }
         }
       }
     }
 
+    // The widget layer; the travelling bar carries a snapshot of it.
+    property Item captureItem: barContent
     Loader {
+      id: barContent
       anchors.fill: parent
-      anchors.leftMargin: 0
-      anchors.rightMargin: 0
-      anchors.topMargin: root.shellMode ? root.frameThickness : root.vertical ? 6 : 0
-      anchors.bottomMargin: root.shellMode ? root.frameThickness : root.vertical ? 6 : 0
+      anchors.leftMargin: root.shellMode && !root.vertical ? root.frameThickness : 0
+      anchors.rightMargin: root.shellMode && !root.vertical ? root.frameThickness : 0
+      anchors.topMargin: root.shellMode ? (root.vertical ? root.frameThickness : 0) : root.vertical ? 6 : 0
+      anchors.bottomMargin: root.shellMode ? (root.vertical ? root.frameThickness : 0) : root.vertical ? 6 : 0
       sourceComponent: root.vertical ? verticalBar : horizontalBar
+      // While the bar travels its snapshot stands in for the widgets; after a
+      // move to a new edge they fade in where they were laid out again.
+      opacity: root.railLifted ? 0 : 1
+      Behavior on opacity { enabled: root.railFadeIn; NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
 
       // A child of the loader, not a sibling of the sections: an ancestor stays
       // hovered while the pointer is over a widget, where a sibling would lose
@@ -1840,10 +2100,10 @@ Item {
     Item {
       id: hotCorner
       visible: root.shellMode
-      x: 0
-      y: parent.height - height
-      width: root.crossSize
-      height: Style.space(18)
+      x: root.vertical ? 0 : parent.width - width
+      y: root.vertical ? parent.height - height : 0
+      width: root.vertical ? root.crossSize : Style.space(18)
+      height: root.vertical ? Style.space(18) : root.crossSize
       function cornerSlot() {
         for (var i = 0; i < root.moduleSlots.length; ++i) {
           var s = root.moduleSlots[i]
@@ -1935,25 +2195,29 @@ Item {
 
         CenterModules { anchors.fill: parent }
 
+        // On the shell rail the sections sit straight on the rail, inset
+        // like the side rail's ends; a floating bar wraps each in a pill.
         Item {
           id: leftPill
           anchors.left: parent.left
+          anchors.leftMargin: root.shellMode ? Style.space(8) : 0
           anchors.verticalCenter: parent.verticalCenter
-          width: leftModules.width + 24
+          width: leftModules.width + (root.shellMode ? 0 : 24)
           height: parent.height
 
-          GlassPill { anchors.fill: parent; visible: leftModules.visible }
+          GlassPill { anchors.fill: parent; visible: leftModules.visible && !root.shellMode }
           LeftModules { id: leftModules; anchors.centerIn: parent }
         }
 
         Item {
           id: rightPill
           anchors.right: parent.right
+          anchors.rightMargin: root.shellMode ? Style.space(8) : 0
           anchors.verticalCenter: parent.verticalCenter
-          width: rightModules.width + 24
+          width: rightModules.width + (root.shellMode ? 0 : 24)
           height: parent.height
 
-          GlassPill { anchors.fill: parent; visible: rightModules.visible }
+          GlassPill { anchors.fill: parent; visible: rightModules.visible && !root.shellMode }
           RightModules { id: rightModules; anchors.centerIn: parent }
         }
       }
@@ -2058,7 +2322,7 @@ Item {
     required property var ghostScreen
     readonly property bool screenMatches: root.barMoveScreen === ghostScreen ||
       (root.barMoveScreen && ghostScreen && root.barMoveScreen.name && ghostScreen.name && root.barMoveScreen.name === ghostScreen.name)
-    visible: root.barMoveActive && screenMatches
+    visible: root.barMoveActive && screenMatches && !root.fluidMove
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
     WlrLayershell.namespace: "omarchy-bar-move-ghost"
@@ -2087,7 +2351,7 @@ Item {
 
         required property string modelData
         readonly property bool edgeVertical: modelData === "left" || modelData === "right"
-        readonly property int edgeSize: edgeVertical ? Style.bar.sizeVertical : Style.bar.sizeHorizontal
+        readonly property int edgeSize: root.shellMode ? root.railWidth : edgeVertical ? Style.bar.sizeVertical : Style.bar.sizeHorizontal
 
         x: modelData === "right" ? parent.width - edgeSize : 0
         y: modelData === "bottom" ? parent.height - edgeSize : 0
@@ -2153,7 +2417,7 @@ Item {
             ? beforeAnchorModules.width + centerAnchorModule.width + afterAnchorModules.width
             : unanchoredModules.width) + 24
           height: parent.height
-          visible: width > 24
+          visible: width > 24 && !root.shellMode
         }
 
         CenterGestureArea { anchors.fill: parent }
@@ -2254,7 +2518,8 @@ Item {
     property real pressedY: 0
     readonly property real dragThreshold: Style.space(4)
 
-    acceptedButtons: Qt.LeftButton
+    // Left: hold or drag to move the rail. Right: rail motion settings.
+    acceptedButtons: Qt.LeftButton | Qt.RightButton
     cursorShape: dragging ? Qt.ClosedHandCursor : Qt.ArrowCursor
     pressAndHoldInterval: 200
 
@@ -2276,7 +2541,7 @@ Item {
     onPressAndHold: function(mouse) {
       // A widget above us propagates its composed press-and-hold down here without
       // ever handing over the grab, so we'd get no release or cancel to end the move.
-      if (!gestureArea.pressed) return
+      if (!gestureArea.pressed || !(gestureArea.pressedButtons & Qt.LeftButton)) return
       startDrag(mouse.x, mouse.y)
     }
 
@@ -2312,7 +2577,9 @@ Item {
       if (suppressClick) {
         suppressClick = false
         mouse.accepted = true
+        return
       }
+      if (mouse.button === Qt.RightButton) root.openRailSettings()
     }
 
     // Surface appearance is configured explicitly. Pointer gestures around
@@ -2375,10 +2642,12 @@ Item {
             width = Qt.binding(function() { return Math.max(0, next.width - 2) })
           }
 
-          height: Math.min(24, parent.height)
+          height: root.shellMode ? Math.min(Style.space(32), root.railWidth - Style.space(12)) : Math.min(24, parent.height)
           anchors.verticalCenter: parent.verticalCenter
-          radius: 6
-          color: Qt.rgba(root.barForeground.r, root.barForeground.g, root.barForeground.b, 0.12)
+          radius: Motion.DesktopShape.control(root.shellMode ? Style.space(10) : 6)
+          color: root.solid ? Motion.SolidGlass.stateArmed : Qt.rgba(root.barForeground.r, root.barForeground.g, root.barForeground.b, 0.12)
+          // Solid Glass: hovered, chosen and held-open wear the same clear pane.
+          Motion.SolidEdge { kind: "state" }
           opacity: !target ? 0 : targetPointer ? 1 : 0.6
           scale: target ? 1 : 0.86
 
@@ -2478,10 +2747,9 @@ Item {
     // their shell.json entry) stay loaded, so their IPC and full panels work,
     // but take no room on the rail. They sit at zero height right where the
     // Studio icon is, so a full panel opened from Studio attaches there.
-    // "hidden": true does the same for a tool you reach elsewhere (Softly's
-    // settings open from the app launcher).
+    // "hidden": true does the same for a tool launched elsewhere.
     readonly property bool tucked: root.shellMode && moduleSettings && (moduleSettings.studio === true || moduleSettings.hidden === true)
-    implicitWidth: activeItem && activeItem.visible ? (root.vertical ? root.barSize : activeItem.implicitWidth) : 0
+    implicitWidth: tucked && !root.vertical ? 0 : activeItem && activeItem.visible ? (root.vertical ? root.barSize : activeItem.implicitWidth) : 0
     implicitHeight: tucked ? 0 : activeItem && activeItem.visible ? activeItem.implicitHeight : 0
     width: implicitWidth
     height: implicitHeight
@@ -2513,11 +2781,12 @@ Item {
       anchors.centerIn: parent
       // On the rail the pill hugs the whole module (a stacked gauge or clock
       // is taller than 24px) at a fixed, centred width.
-      width: root.shellMode ? Math.min(Style.space(42), root.railWidth - Style.space(12)) : Math.max(0, parent.width - 2)
-      height: root.shellMode ? Math.max(0, parent.height - Style.space(4)) : Math.min(24, parent.height)
-      radius: root.shellMode ? Style.space(10) : 6
-      color: Qt.rgba(root.barForeground.r, root.barForeground.g, root.barForeground.b, 0.12)
+      width: root.shellMode && root.vertical ? Math.min(Style.space(42), root.railWidth - Style.space(12)) : Math.max(0, parent.width - 2)
+      height: root.shellMode ? (root.vertical ? Math.max(0, parent.height - Style.space(4)) : Math.min(Style.space(32), root.railWidth - Style.space(12))) : Math.min(24, parent.height)
+      radius: Motion.DesktopShape.control(root.shellMode ? Style.space(10) : 6)
+      color: root.solid ? Motion.SolidGlass.stateArmed : Qt.rgba(root.barForeground.r, root.barForeground.g, root.barForeground.b, 0.12)
       visible: slot.pillEligible && !slot.sharedPill
+      Motion.SolidEdge { kind: "state" }
       // Pointer: full pill. Open panel without pointer: softer pill, so the
       // owning icon stays marked while browsing neighbours.
       opacity: slot.dragSource ? 0 : slot.pointerOver ? 1 : slot.panelOpen ? 0.6 : 0
@@ -2591,13 +2860,15 @@ Item {
       // Snap toward the start of the slot, matching native glyph rendering.
       // On the rail the mark sits on the rail's own inner edge, right where
       // the drawer grows out, not on the narrower slot's edge.
-      x: root.shellMode
+      x: root.shellMode && root.vertical
         ? (root.position === "left" ? (root.railWidth + parent.width) / 2 - width - 1 : -(root.railWidth - parent.width) / 2 + 1)
         : root.vertical
         ? (root.position === "left" ? parent.width - width - inset : inset)
         : Math.floor((parent.width - width) / 2)
       y: root.vertical
         ? Math.floor((parent.height - height) / 2)
+        : root.shellMode
+        ? (root.position === "top" ? (root.railWidth + parent.height) / 2 - height - 1 : -(root.railWidth - parent.height) / 2 + 1)
         : (root.position === "top" ? parent.height - height - inset : inset)
       z: 50
 

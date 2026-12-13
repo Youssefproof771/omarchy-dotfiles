@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "denon.settings",
+  "name": "Pebble Settings",
+  "version": "1.0.0",
+  "author": "denon",
+  "description": "Search and adjust the appearance, rail, windows and quick controls of the Pebble desktop.",
+  "kinds": [
+    "service"
+  ],
+  "entryPoints": {
+    "service": "Service.qml"
+  }
+}

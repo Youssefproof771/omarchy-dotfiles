@@ -719,11 +719,7 @@ Item {
     }
   }
 
-  onBarConfigChanged: {
-    applyBarConfig()
-    console.log("Floating bar config:", JSON.stringify(barConfig), "widgets:", Object.keys(barWidgetRegistry.widgets || {}).length)
-  }
-  onBarWidgetRegistryChanged: console.log("Floating bar registry:", Object.keys(barWidgetRegistry.widgets || {}).length)
+  onBarConfigChanged: applyBarConfig()
 
   function layoutEntries(region) {
     var serial = barConfigSerial

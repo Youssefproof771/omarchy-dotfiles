@@ -43,22 +43,35 @@ if [[ -d "$backups" ]]; then
   done < <(find "$backups" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -n | cut -d' ' -f2-)
 fi
 
-# original_of <path> -> the oldest backup copy of it, or nothing. Only the first install saw
-# your own files; a path first backed up by a later run was already ours.
-original_of() {
-  local rel="${1#"$HOME"/}"
-  ((${#runs[@]})) || return 0
-  [[ ! -e "${runs[0]}/$rel" ]] || printf '%s' "${runs[0]}/$rel"
-}
-
+# Earlier versions had no target list and shipped a smaller set of files.
+# For each new path, find its first actual install, even after an upgrade.
+declare -A originals=()
 restore=() remove=()
 for dest in "${targets[@]}"; do
-  if [[ -n "$(original_of "$dest")" ]]; then restore+=("$dest")
-  elif [[ -e "$dest" ]]; then remove+=("$dest")
-  fi
+  rel="${dest#"$HOME"/}"
+  for run in "${runs[@]}"; do
+    if [[ -f "$run/.targets" ]]; then
+      grep -Fxq -- "$rel" "$run/.targets" || continue
+    else
+      case "$rel" in
+        .config/omarchy/plugins/denon.*)
+          case "${rel##*.}" in
+            about|apps|clipboard|emojis|image-picker|reminders|settings) continue ;;
+          esac ;;
+        .local/share/omarchy-shape) continue ;;
+      esac
+    fi
+    if [[ -e "$run/$rel" || -L "$run/$rel" ]]; then
+      restore+=("$dest")
+      originals["$dest"]="$run/$rel"
+    elif [[ -e "$dest" || -L "$dest" ]]; then
+      remove+=("$dest")
+    fi
+    break
+  done
 done
 
-if ((${#restore[@]} + ${#remove[@]} == 0)); then
+if ((${#runs[@]} && ${#restore[@]} + ${#remove[@]} == 0)); then
   echo "Nothing to undo: none of these dots are in your home folder."
   exit 0
 fi
@@ -70,11 +83,17 @@ if ((${#runs[@]} == 0)); then
   echo "Nothing changed. Put the backup folder back there, or restore those files by hand." >&2
   exit 1
 fi
-echo "Your originals come from: ${runs[0]/#"$HOME"/\~}"
+echo "First backup: ${runs[0]/#"$HOME"/\~}"
 if ((${#restore[@]})); then echo "Put back your original (${#restore[@]}):"; for p in "${restore[@]}"; do show "$p"; done; fi
 if ((${#remove[@]})); then echo "Remove, it wasn't there before (${#remove[@]}):"; for p in "${remove[@]}"; do show "$p"; done; fi
 echo "Left alone: Hello Lock, Theme Studio, Tricky Tiles, Softly, qt6-5compat, monitors.lua, touchpad-control.lua."
 
+gtk_hook="$config/omarchy/hooks/theme-set.d/90-pebble-gtk"
+gtk=0
+if [[ -f "$gtk_hook" ]] && grep -Fq '/omarchy-shape/pebble_gtk.py" --apply' "$gtk_hook"; then
+  gtk=1
+  echo "Remove the optional Pebble GTK import, generated styles and theme hook."
+fi
 [[ "$mode" != --list ]] || exit 0
 if [[ "$mode" != --yes ]]; then
   read -r -p "Continue? [y/N] " answer || answer=""
@@ -85,14 +104,24 @@ fi
 mkdir -p "$backups"
 keep="$(mktemp -d "$backups/$(date +%Y%m%d-%H%M%S)-XXXX-uninstall")"
 for dest in "${restore[@]+"${restore[@]}"}" "${remove[@]+"${remove[@]}"}"; do
-  [[ -e "$dest" ]] || continue
+  [[ -e "$dest" || -L "$dest" ]] || continue
   rel="${dest#"$HOME"/}"
   mkdir -p "$keep/$(dirname "$rel")"
   cp -a "$dest" "$keep/$rel"
 done
 
+if (( gtk )); then
+  for dest in "$config"/gtk-{3,4}.0/{gtk.css,omarchy-pebble.css} "$gtk_hook"; do
+    [[ -f "$dest" ]] || continue
+    rel="${dest#"$HOME"/}"
+    mkdir -p "$keep/$(dirname "$rel")"
+    cp -a "$dest" "$keep/$rel"
+  done
+  /usr/bin/python3 -B "$here/local/share/omarchy-shape/pebble_gtk.py" --disable
+fi
+
 for dest in "${restore[@]+"${restore[@]}"}"; do
-  src="$(original_of "$dest")"
+  src="${originals[$dest]}"
   rm -rf -- "$dest"
   mkdir -p "$(dirname "$dest")"
   cp -a "$src" "$dest"

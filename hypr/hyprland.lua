@@ -45,3 +45,13 @@ do local p = os.getenv("HOME") .. "/.config/hypr/recessed_windows.lua"; local f 
 
 do local d = debug.getinfo(1, "S").source:match("^@(.*/)") or os.getenv("HOME") .. "/.config/hypr/"; local p = d .. "tricky-tiles.lua"; local f = io.open(p); if f then f:close(); dofile(p) end end -- Tricky Tiles (remove via its panel)
 do local d = debug.getinfo(1, "S").source:match("^@(.*/)") or os.getenv("HOME") .. "/.config/hypr/"; local p = d .. "softly.lua"; local f = io.open(p); if f then f:close(); dofile(p) end end -- Softly (remove via its panel)
+
+-- Settings → Windows → Shape writes the override on the first save.
+do
+  local path = os.getenv("HOME") .. "/.config/hypr/shape.lua"
+  local file = io.open(path)
+  if file then
+    file:close()
+    dofile(path)
+  end
+end

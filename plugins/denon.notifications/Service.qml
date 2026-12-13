@@ -133,8 +133,9 @@ Item {
   function durationFor(urgency, expireTimeout) {
     switch (urgency) {
     case NotificationUrgency.Critical:
-      // Critical alerts get 10 seconds of unhovered screen time, then history.
-      return 10000
+      // Critical waits for you (Paper R8 "stays until dismissed", upstream
+      // 4.5): no countdown, it leaves when dismissed or acted on.
+      return 0
     case NotificationUrgency.Low:
       return Math.min(maxPopupDuration, Math.max(lowPopupDuration, requestedDuration(expireTimeout)))
     default:
@@ -460,6 +461,70 @@ Item {
     return true
   }
 
+  // The sender's own buttons (`notify-send -A`, libnotify actions), as
+  // [{ id, text }]. Only while the sender is live: a restored row has none.
+  // "default" is the card click, and a bare "Settings" is the sender's own
+  // preferences, which upstream 4.5 leaves off the card as well.
+  readonly property int maxSenderActions: 3
+  function senderActionsAt(index) {
+    var out = []
+    if (index < 0 || index >= popupModel.count) return out
+    var entry = popupModel.get(index)
+    var ref = entry && !isRestoredRow(entry) ? liveRefs[entry.originalId] : null
+    try {
+      if (!ref || !ref.actions) return out
+      for (var i = 0; i < ref.actions.length && out.length < maxSenderActions; i++) {
+        var a = ref.actions[i]
+        var identifier = String((a && a.identifier) || "")
+        if (!identifier || identifier.length > 256 || identifier === "default") continue
+        var label = String(a.text || identifier).slice(0, 64)
+        if (/^settings$/i.test(label) || /^settings$/i.test(identifier)) continue
+        out.push({ id: identifier, text: label })
+      }
+    } catch (e) {
+      // Torn down by the server: no buttons.
+    }
+    return out
+  }
+
+  // Every button a card draws, in order: --action buttons, then the sender's.
+  function buttonLabelsAt(index) {
+    var labels = NotificationLogic.execActionLabels(index >= 0 && index < popupModel.count ? popupModel.get(index).execActions : "")
+    var sender = senderActionsAt(index)
+    for (var i = 0; i < sender.length; i++) labels.push(sender[i].text)
+    return labels
+  }
+
+  function buttonCountAt(index) {
+    return actionsAt(index).length + senderActionsAt(index).length
+  }
+
+  // Press button n (from 0) on the card at index; the card then leaves.
+  function pressButton(index, n) {
+    var exec = actionsAt(index)
+    if (n >= 0 && n < exec.length) return runExecAction(index, n)
+    var sender = senderActionsAt(index)
+    var k = n - exec.length
+    if (k < 0 || k >= sender.length) return false
+    var entry = popupModel.get(index)
+    var ref = liveRefs[entry.originalId]
+    try {
+      for (var i = 0; ref && ref.actions && i < ref.actions.length; i++) {
+        if (String(ref.actions[i].identifier) === sender[k].id) { ref.actions[i].invoke(); break }
+      }
+    } catch (e) {
+      console.warn("invoke action failed:", e)
+    }
+    // invoke() closes the notification at the server (not resident), which
+    // fires `closed`; take the card off the screen and into history either way.
+    if (index < popupModel.count && popupModel.get(index) === entry) dismissPopup(index)
+    else {
+      for (var j = 0; j < popupModel.count; j++)
+        if (popupModel.get(j).timestamp === entry.timestamp && popupModel.get(j).originalId === entry.originalId) { dismissPopup(j); break }
+    }
+    return true
+  }
+
   // Whether a click does something of the card's own: an Omarchy click
   // command, or the live sender's "default" action. Focusing an app by its
   // name alone does not count (upstream 4.5 clickable()).
@@ -489,15 +554,15 @@ Item {
     if (popupModel.count === 0) return false
     var entry = popupModel.get(0)
     var actions = actionsAt(0)
-    var deeds = actions.length
+    var deeds = buttonCountAt(0)
     // --action also sets the click command to the first button's argv; that
     // is one choice, not two, so a single-button card runs it at once rather
     // than taking the keyboard (upstream 4.5 counts it twice).
     var click = clickableAt(0)
-      && !(deeds > 0 && JSON.stringify(NotificationLogic.parseExecArgv(entry.execArgv)) === JSON.stringify(actions[0].argv))
+      && !(actions.length > 0 && JSON.stringify(NotificationLogic.parseExecArgv(entry.execArgv)) === JSON.stringify(actions[0].argv))
     if (deeds + (click ? 1 : 0) > 1) return startKeyboard(rowKey(entry))
     if (click) invokePopupDefault(0)
-    else if (deeds) runExecAction(0, 0)
+    else if (deeds) pressButton(0, 0)
     else if (entry && entry.originalId >= 0 && !NotificationLogic.isEphemeralApp(String(entry.app || ""))) invokePopupDefault(0)
     else dismissPopup(0)
     return true
@@ -611,9 +676,9 @@ Item {
       }
     } else if (/^[1-9]$/.test(String(text || ""))) {
       var n = Number(text)
-      if (at >= 0 && n <= actionsAt(at).length) {
+      if (at >= 0 && n <= buttonCountAt(at)) {
         stopKeyboard()
-        runExecAction(at, n - 1)
+        pressButton(at, n - 1)
       }
     } else {
       return false
@@ -880,6 +945,7 @@ Item {
         glyph: row.glyph || "",
         execArgv: row.execArgv || "",
         execActions: row.execActions || "",
+        progress: typeof row.progress === "number" ? row.progress : -1,
         urgency: row.urgency,
         timestamp: row.timestamp
       }, imagesDir).entry)
@@ -905,6 +971,7 @@ Item {
         glyph: "󰂚",
         execArgv: "",
         execActions: "",
+        progress: -1,
         urgency: NotificationUrgency.Low,
         expireTimeout: 0,
         timestamp: Date.now()
@@ -1199,7 +1266,7 @@ Item {
     // Press button n (from 1) on the newest card.
     function invokeAction(n: int): string {
       if (popupModel.count === 0) return "none"
-      return service.runExecAction(0, n - 1) ? "ok" : "none"
+      return service.pressButton(0, n - 1) ? "ok" : "none"
     }
 
     function count(): string { return String(popupModel.count) }
@@ -1300,9 +1367,11 @@ Item {
         id: popupColumn
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.topMargin: popupWindow.popupPlacement.margins.top
-        anchors.rightMargin: popupWindow.popupPlacement.margins.right
-        spacing: Style.space(8)
+        // Paper H: 20 from the screen edges (12 inside the window gap), 10
+        // between cards.
+        anchors.topMargin: popupWindow.popupPlacement.margins.top + 12
+        anchors.rightMargin: popupWindow.popupPlacement.margins.right + 12
+        spacing: 10
 
         Repeater {
           model: popupModel
@@ -1320,6 +1389,7 @@ Item {
             required property string image
             required property string glyph
             required property string execActions
+            required property int progress
             required property int originalId
             required property int urgency
             required property double expireTimeout
@@ -1372,12 +1442,17 @@ Item {
               cornerRadius: service.cornerRadius
               fontFamily: service.shell && service.shell.bar ? service.shell.bar.fontFamily : ""
               glyph: cardSlot.glyph
-              actionLabels: NotificationLogic.execActionLabels(cardSlot.execActions)
+              // Re-read when the row is rewritten in place (summary/body change).
+              actionLabels: {
+                void cardSlot.summary; void cardSlot.body; void cardSlot.execActions
+                return service.buttonLabelsAt(cardSlot.index)
+              }
+              progress: cardSlot.progress
               selected: service.keyboardMode && service.keyboardKey === NotificationLogic.imageStem({ timestamp: cardSlot.timestamp, originalId: cardSlot.originalId })
 
               onCloseRequested: service.dismissPopup(cardSlot.index)
               onCardClicked: service.invokePopupDefault(cardSlot.index)
-              onActionClicked: function(actionIndex) { service.runExecAction(cardSlot.index, actionIndex) }
+              onActionClicked: function(actionIndex) { service.pressButton(cardSlot.index, actionIndex) }
             }
           }
         }

@@ -1,4 +1,6 @@
+import "../denon.bar/panels" as Geometry
 import "../denon.bar/panels" as Motion
+import "../denon.bar/panels" as Kit
 import QtQuick
 import Quickshell
 import Quickshell.Io
@@ -230,21 +232,33 @@ Panel {
     function togglePercentage() { root.togglePercentage() }
     function previewLow() { root.previewLow = !root.previewLow; return root.previewLow ? "low preview on" : "low preview off" }
     function previewCharging() { root.previewCharging = !root.previewCharging; return root.previewCharging ? "preview on" : "preview off" }
-  }
-
-  onOpenedChanged: {
-    if (opened) {
-      if (!batteryPresent) {
-        close()
-        return
-      }
-
-      refresh()
-      var idx = profiles.indexOf(activeProfile)
-      profileIndex = idx >= 0 ? idx : 0
-      cursorActive = false
+    function menu(): string { return root.openFace("menu") }
+    function system(): string { return root.openFace("system") }
+    function battery(): string { return root.openFace("battery") }
+    function confirm(action: string): string {
+      if (action !== "restart" && action !== "shutdown") return "restart|shutdown"
+      // Tests only: the IPC route never starts a live countdown.
+      if (!root.dryRun) return "refused: turn on dryRun first"
+      if (!root.opened) { root.pendingFace = "menu"; root.open() }
+      root.menuAction(action)
+      return "confirm (dry run)"
     }
+    // Package 11 (Paper X8): the in-session confirm for any caller, e.g. the
+    // menu's System > Restart / Shut down. Opens the 7 s countdown; Cancel,
+    // Esc, Enter or closing the card stops it. With dryRun on it only logs.
+    function ask(action: string): string {
+      if (action === "reboot") action = "restart"
+      if (action !== "restart" && action !== "shutdown") return "restart|shutdown"
+      if (!root.batteryPresent) return "unavailable"
+      if (!root.opened) { root.pendingFace = "menu"; root.open() }
+      root.menuAction(action)
+      return root.dryRun ? "confirm (dry run)" : "confirm"
+    }
+    function cancel(): string { if (root.face === "confirm") root.cancelConfirm(); return "ok" }
+    function dryRun(on: string): string { root.dryRun = on === "on"; return root.dryRun ? "dry run on" : "dry run off" }
+    function state(): string { return JSON.stringify({ opened: root.opened, face: root.face, dryRun: root.dryRun, confirm: root.confirmAction, left: root.confirmLeft, brightness: root.brightness }) }
   }
+
 
   onBatteryPresentChanged: if (!batteryPresent) close()
 
@@ -311,7 +325,7 @@ Panel {
           anchors.centerIn: parent
           height: Style.space(17)
           width: capsuleRow.implicitWidth + Style.space(12)
-          radius: height / 2
+          radius: Geometry.DesktopShape.control(height / 2)
           readonly property bool solid: root.pluggedIn || root.lowBattery
           readonly property color ink: solid ? Commons.Color.background : root.barInk
           color: solid ? root.stateColor : Qt.rgba(root.barInk.r, root.barInk.g, root.barInk.b, 0.13)
@@ -391,6 +405,189 @@ Panel {
     }
   }
 
+  // ======================= Package 4: quick cards ==========================
+  // Four faces share the one popup: the battery card (Paper Q2), the power
+  // menu (Paper K), its restart / shut down confirm (Paper X8, left half) and
+  // the system card (Paper T8). The bar button opens the battery card; IPC
+  // `menu` and `system` open the others. Nothing here runs while closed.
+  property string face: "battery"
+  property string pendingFace: ""
+  property int brightness: -1
+  property bool sleepAllowed: true
+  property string hostLabel: ""
+  property string uptimeText: ""
+  property string confirmAction: ""     // "restart" | "shutdown"
+  property int confirmLeft: 0
+  readonly property int confirmTotal: 7
+  property bool dryRun: false            // IPC: tests stop at the log line, never the action
+  property int menuCursor: -1
+  property var sys: ({})
+
+  function openFace(name) {
+    if (root.opened && root.face === name) { root.close(); return "closed" }
+    if (root.opened) { root.face = name; root.faceOpened(); return "ok" }
+    root.pendingFace = name
+    root.open()
+    return "ok"
+  }
+  function faceOpened() {
+    root.menuCursor = -1
+    if (root.face === "battery") brightnessReadProc.running = true
+    if (root.face === "menu") {
+      sleepCheckProc.running = true
+      uptimeProc.running = true
+      if (root.hostLabel === "") hostProc.running = true
+    }
+    if (root.face === "system" && !sysProc.running) sysProc.running = true
+  }
+  function profileLabel(name) {
+    var n = String(name)
+    if (n === "power-saver") return "Saver"
+    return n.charAt(0).toUpperCase() + n.slice(1)
+  }
+  function spokenTime(t) {
+    return String(t || "").replace(/(\d+)\s*h\b/, "$1 h").replace(/(\d+)\s*m\b/, "$1 min")
+  }
+  function batteryMeta() {
+    if (root.chargeThresholdActive) return "Holding at limit"
+    if (root.batteryFull && root.pluggedIn) return "Fully charged"
+    if (root.chargingNow) return "Charging"
+    if (root.pluggedIn) return "Plugged in"
+    return "On battery"
+  }
+  function batterySuffix() {
+    var t = root.spokenTime(root.batteryInfo.time)
+    if (root.chargeThresholdActive) return root.batteryInfo.threshold ? "limit " + root.batteryInfo.threshold : ""
+    if (root.batteryFull) return ""
+    if (!t) return ""
+    return root.pluggedIn ? "full in " + t : t + " remaining"
+  }
+  function setBrightness(v) {
+    root.brightness = Math.round(v)
+    brightnessDebounce.restart()
+  }
+  function rate(bytes) {
+    var b = Number(bytes) || 0
+    if (b >= 1048576) return (b / 1048576).toFixed(1) + " MB/s"
+    if (b >= 1024) return Math.round(b / 1024) + " KB/s"
+    return b + " B/s"
+  }
+  function uptimeLine(raw) {
+    var s = Math.floor(parseFloat(String(raw).split(" ")[0]) || 0)
+    var d = Math.floor(s / 86400), h = Math.floor(s / 3600), m = Math.floor(s / 60)
+    var up = d >= 1 ? (d === 1 ? "Up 1 day" : "Up " + d + " days") : h >= 1 ? "Up " + h + " h" : "Up " + Math.max(1, m) + " min"
+    return root.batteryPresent ? up + " · battery " + Math.round(root.batteryFraction * 100) + "%" : up
+  }
+  function menuAction(name) {
+    if (name === "lock") { root.close(); runAction(["omarchy-system-lock"], "lock") }
+    else if (name === "sleep" && root.sleepAllowed) { root.close(); runAction(["systemctl", "suspend"], "sleep") }
+    else if (name === "restart" || name === "shutdown") {
+      root.confirmAction = name
+      root.confirmLeft = root.confirmTotal
+      root.face = "confirm"
+    }
+  }
+  function runAction(cmd, label) {
+    if (root.dryRun) { console.log("denon.power dry run: " + label + " (" + cmd.join(" ") + ")"); return }
+    sysActionProc.command = cmd
+    sysActionProc.running = true
+  }
+  function confirmNow() {
+    var a = root.confirmAction
+    root.confirmAction = ""
+    root.close()
+    if (a === "restart") runAction(["omarchy-system", "reboot"], "restart")
+    else if (a === "shutdown") runAction(["omarchy-system", "shutdown"], "shutdown")
+  }
+  function cancelConfirm() {
+    root.confirmAction = ""
+    root.close()
+  }
+  readonly property var menuItems: ["lock", "sleep", "restart", "shutdown"]
+  onSleepAllowedChanged: {
+    if (!root.sleepAllowed && root.menuItems[root.menuCursor] === "sleep") root.menuCursor = -1
+  }
+  function menuMove(d) {
+    if (!d) return
+    var n = root.menuItems.length, i = root.menuCursor
+    if (i < 0 && d < 0) i = 0
+    do { i = (i + d + n) % n } while (root.menuItems[i] === "sleep" && !root.sleepAllowed)
+    root.menuCursor = i
+  }
+
+  onOpenedChanged: {
+    if (opened) {
+      if (!batteryPresent) { close(); return }
+      refresh()
+      var idx = profiles.indexOf(activeProfile)
+      profileIndex = idx >= 0 ? idx : 0
+      cursorActive = false
+      root.face = root.pendingFace !== "" ? root.pendingFace : "battery"
+      root.pendingFace = ""
+      root.faceOpened()
+    } else {
+      // Closing the confirm by any route cancels it.
+      root.confirmAction = ""
+    }
+  }
+
+
+  Process {
+    id: brightnessReadProc
+    command: ["omarchy-brightness-display", "--no-osd"]
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: {
+      var v = parseInt(String(text).trim())
+      if (!isNaN(v)) { root.brightness = v; brightSlider.value = v }
+    } }
+  }
+  Process {
+    id: brightnessSetProc
+    onRunningChanged: if (!running && root.brightnessQueued) { root.brightnessQueued = false; brightnessDebounce.restart() }
+  }
+  property bool brightnessQueued: false
+  Timer {
+    id: brightnessDebounce
+    interval: 120
+    onTriggered: {
+      if (brightnessSetProc.running) { root.brightnessQueued = true; return }
+      brightnessSetProc.command = ["omarchy-brightness-display", "--no-osd", Math.max(1, root.brightness) + "%"]
+      brightnessSetProc.running = true
+    }
+  }
+  Process {
+    id: sleepCheckProc
+    command: ["bash", "-c", "! omarchy-toggle-enabled suspend-off && ! omarchy-sleep-disabled && echo yes || echo no"]
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.sleepAllowed = String(text).trim() === "yes" }
+  }
+  Process {
+    id: uptimeProc
+    command: ["cat", "/proc/uptime"]
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.uptimeText = root.uptimeLine(text) }
+  }
+  Process {
+    id: hostProc
+    command: ["bash", "-c", "n=$(hostnamectl --pretty 2>/dev/null); [ -n \"$n\" ] && echo \"$n\" || cat /etc/hostname"]
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.hostLabel = String(text).trim() }
+  }
+  Process { id: sysActionProc }
+  Process {
+    id: sysProc
+    command: [String(Qt.resolvedUrl("system-sample.sh")).replace("file://", "")]
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: {
+      var next = Model.parseKeyValue(text)
+      if (Object.keys(next).length > 0) root.sys = next
+    } }
+  }
+  Timer { interval: 2000; repeat: true; running: root.opened && root.face === "system"; onTriggered: if (!sysProc.running) sysProc.running = true }
+  Timer {
+    interval: 1000; repeat: true
+    running: root.opened && root.face === "confirm" && root.confirmAction !== ""
+    onTriggered: {
+      root.confirmLeft = Math.max(0, root.confirmLeft - 1)
+      if (root.confirmLeft === 0) root.confirmNow()
+    }
+  }
+
   Motion.PopupPanel {
     id: panel
     anchorItem: button
@@ -398,270 +595,271 @@ Panel {
     bar: root.bar
     open: root.opened && root.batteryPresent
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(380))
-    contentHeight: panel.fittedContentHeight(column.implicitHeight)
+    padding: root.face === "menu" ? 6 : root.face === "confirm" ? 24 : 18
+    contentWidth: panel.fittedContentWidth(root.face === "menu" ? 248 : root.face === "confirm" ? 420 : root.face === "system" ? 320 : 340)
+    contentHeight: panel.fittedContentHeight(root.face === "menu" ? menuFace.implicitHeight : root.face === "confirm" ? confirmFace.implicitHeight : root.face === "system" ? systemFace.implicitHeight : batteryFace.implicitHeight)
 
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
       onMoveRequested: function(dx, dy) {
+        if (root.face === "menu") { root.menuMove(dy !== 0 ? dy : dx); return }
+        if (root.face !== "battery") return
         if (!root.cursorActive) { root.cursorActive = true; return }
         if (dx !== 0) root.selectProfileByDelta(dx)
         else if (dy !== 0) root.selectProfileByDelta(dy)
       }
-      onActivateRequested: if (root.cursorActive) root.activateSelectedProfile()
-      onCloseRequested: root.close()
-      onTabRequested: function(direction) { root.switchPanel(direction) }
+      onActivateRequested: {
+        if (root.face === "menu" && root.menuCursor >= 0) root.menuAction(root.menuItems[root.menuCursor])
+        else if (root.face === "confirm") root.cancelConfirm()
+        else if (root.face === "battery" && root.cursorActive) root.activateSelectedProfile()
+      }
+      onCloseRequested: root.face === "confirm" ? root.cancelConfirm() : root.close()
+      onTabRequested: function(direction) { if (root.face === "battery") root.switchPanel(direction) }
 
+      // ---------------- Battery (Paper Q2) ----------------
       Column {
-        id: column
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        spacing: Style.space(14)
+        id: batteryFace
+        visible: root.face === "battery"
+        width: parent.width
+        spacing: 16
 
-        // ---------- Flood hero: the card fills to the charge level ----------
-        // Direction B-A: the charge level floods the hero in the theme accent,
-        // left to right, so being on the charger reads from across the room.
-        // The labels are drawn twice — foreground on the track, background on
-        // the fill (clipped to the fill width) — so they stay legible at any level.
-        Item {
-          id: flood
-          width: parent.width
-          height: Style.space(132)
-          readonly property real level: Math.max(0, Math.min(1, root.batteryFraction))
-          readonly property real fillWidth: level > 0 ? Math.max(radiusPx * 2, width * level) : 0
-          readonly property real radiusPx: Style.space(12)
-
-          Rectangle {
-            anchors.fill: parent
-            radius: flood.radiusPx
-            color: Qt.rgba(root.barInk.r, root.barInk.g, root.barInk.b, 0.07)
-          }
-
-          Item {
-            id: floodFill
-            width: flood.fillWidth
-            height: parent.height
-            clip: true
-            Behavior on width { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
-
-            Rectangle {
-              width: flood.width
-              height: parent.height
-              radius: flood.radiusPx
-              gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0.0; color: root.floodColor }
-                GradientStop { position: 1.0; color: root.pluggedIn ? Qt.lighter(root.floodColor, 1.18) : root.floodColor }
-              }
-            }
-            // Current flowing in: a soft sheen sweeps through the fill.
-            Rectangle {
-              id: floodSheen
-              visible: root.chargingNow && !root.batteryFull
-              width: Style.space(70)
-              height: parent.height
-              x: -width
-              gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, 0) }
-                GradientStop { position: 0.5; color: Qt.rgba(1, 1, 1, 0.28) }
-                GradientStop { position: 1.0; color: Qt.rgba(1, 1, 1, 0) }
-              }
-              NumberAnimation on x {
-                running: floodSheen.visible && root.opened
-                loops: Animation.Infinite
-                from: -floodSheen.width
-                to: floodFill.width
-                duration: 2200
-                easing.type: Easing.InOutQuad
-              }
-            }
-          }
-
-          FloodLabels { anchors.fill: parent; ink: root.barInk }
-          Item {
-            width: floodFill.width
-            height: parent.height
-            clip: true
-            FloodLabels { width: flood.width; height: flood.height; ink: root.floodInk }
-          }
-        }
-
-        // ---------- Stats ----------
-        // Visibility is intentionally only gated by "we've ever loaded data" so
-        // the section never collapses mid-transition. fullyCharged is *not* part
-        // of the condition: UPower briefly reports FullyCharged on plug-in when
-        // the battery sits above the charge-control start threshold, and we
-        // refuse to flicker the whole panel for that ~1s window.
-        Motion.GlassTile {
-          visible: root.batteryInfo.percentage !== undefined
-          width: parent.width
-          foreground: root.barInk
-          implicitHeight: statsRow.implicitHeight + Style.space(20)
-
-        Row {
-          id: statsRow
-          x: Style.space(12)
-          y: Style.space(10)
-          width: parent.width - Style.space(24)
-          spacing: Style.space(20)
-
-          Column {
-            width: (parent.width - parent.spacing) / 2
-            spacing: Style.spacing.labelGap
-            InfoPair { label: "Battery size"; value: root.batteryInfo.size || "" }
-            InfoPair { label: "Charge cycles"; value: root.batteryInfo.cycles || "—" }
-          }
-
-          Column {
-            width: (parent.width - parent.spacing) / 2
-            spacing: Style.spacing.labelGap
-            InfoPair {
-              label: root.chargeThresholdActive ? "Charge limit" : (root.discharging ? "Time left" : "Time to full")
-              value: root.chargeThresholdActive ? (root.batteryInfo.threshold || "-") : (root.batteryFlowIdle ? "-" : (root.batteryInfo.time || "—"))
-            }
-            InfoPair {
-              label: root.chargeThresholdActive ? "Battery state" : (root.discharging ? "Discharging" : "Charging")
-              value: root.chargeThresholdActive ? "Holding" : (root.batteryFull ? "-" : (root.batteryInfo.rate || ""))
-            }
-          }
-        }
-        }
-
-        // ---------- Power profile picker ----------
-        Motion.GlassSeparator {
-          foreground: root.barInk
-        }
+        Kit.SgCardHeader { width: parent.width; title: "Battery"; meta: root.batteryMeta() }
 
         Column {
           width: parent.width
-          spacing: Style.space(10)
-
-          Motion.GlassSection {
-            text: Motion.PanelMotion.tide ? "Power profile" : "POWER PROFILE"
-            foreground: root.barInk
-            fontFamily: root.bar.fontFamily
+          spacing: 12
+          Kit.SgBigValue {
+            width: parent.width
+            value: Math.round(root.batteryFraction * 100) + "%"
+            suffix: root.batterySuffix()
+            valueColor: root.lowBattery ? Kit.SgTheme.danger : Kit.SgTheme.text
           }
-
-          Motion.GlassTrack {
+          Kit.SgMeter {
             width: parent.width
-            foreground: root.barInk
+            value: root.batteryFraction
+            fill: root.lowBattery ? Kit.SgTheme.danger : Kit.SgTheme.ink
+          }
+        }
 
+        Kit.SgSeparator { visible: root.profiles.length > 0 }
+        Column {
+          visible: root.profiles.length > 0
+          width: parent.width
+          spacing: 8
+          SectionLabel { text: "Power profile" }
+          Kit.SgSegmented {
+            width: parent.width
+            segmentWidth: root.profiles.length > 0 ? Math.floor((width - 4 - 2 * (root.profiles.length - 1)) / root.profiles.length) : 84
+            model: root.profiles.map(function(p) { return root.profileLabel(p) })
+            currentIndex: Math.max(0, root.profiles.indexOf(root.activeProfile))
+            hoverIndex: root.cursorActive && root.profiles[root.profileIndex] !== root.activeProfile ? root.profileIndex : -1
+            autoSelect: false
+            onActivated: function(i) { root.setProfile(root.profiles[i]) }
+          }
+        }
+
+        Kit.SgSeparator { visible: root.brightness >= 0 }
+        Column {
+          visible: root.brightness >= 0
+          width: parent.width
+          spacing: 10
+          Item {
+            width: parent.width
+            height: 16
+            SectionLabel { text: "Screen brightness" }
+            Text {
+              anchors.right: parent.right
+              anchors.rightMargin: 8
+              anchors.verticalCenter: parent.verticalCenter
+              text: Math.max(0, root.brightness) + "%"
+              color: Kit.SgTheme.faint
+              font.family: Kit.SgTheme.mono
+              font.pixelSize: 11
+            }
+          }
+          Kit.SgSlider {
+            id: brightSlider
+            width: parent.width
+            height: 18
+            icon: "sun"
+            showValue: false
+            from: 1; to: 100; stepSize: 1
+            onMoved: function(v) { root.setBrightness(v) }
+          }
+        }
+      }
+
+      // ---------------- Power menu (Paper K) ----------------
+      Column {
+        id: menuFace
+        visible: root.face === "menu"
+        width: parent.width
+        spacing: 1
+        Column {
+          x: 10
+          width: parent.width - 20
+          topPadding: 8
+          bottomPadding: 10
+          spacing: 1
+          Text { width: parent.width; elide: Text.ElideRight; text: root.hostLabel; textFormat: Text.PlainText; color: Kit.SgTheme.text; font.family: Kit.SgTheme.font; font.pixelSize: 13; font.weight: Font.DemiBold }
+          Text { width: parent.width; elide: Text.ElideRight; text: root.uptimeText; color: Kit.SgTheme.faint; font.family: Kit.SgTheme.font; font.pixelSize: 12 }
+        }
+        Kit.SgSeparator {}
+        Item { width: 1; height: 4 }
+        Kit.SgMenuItem {
+          text: "Lock"; shortcut: "Super Ctrl L"; armed: root.menuCursor === 0
+          onTriggered: root.menuAction("lock")
+        }
+        Kit.SgMenuItem {
+          visible: root.sleepAllowed
+          text: "Sleep"; armed: root.menuCursor === 1
+          onTriggered: root.menuAction("sleep")
+        }
+        Item { width: 1; height: 4 }
+        Kit.SgSeparator {}
+        Item { width: 1; height: 4 }
+        Kit.SgMenuItem {
+          text: "Restart"; armed: root.menuCursor === 2
+          onTriggered: root.menuAction("restart")
+        }
+        Kit.SgMenuItem {
+          text: "Shut down"; destructive: true; armed: root.menuCursor === 3
+          onTriggered: root.menuAction("shutdown")
+        }
+      }
+
+      // ---------------- Restart / shut down confirm (Paper X8) ----------------
+      Column {
+        id: confirmFace
+        visible: root.face === "confirm"
+        width: parent.width
+        spacing: 18
+        readonly property string verb: root.confirmAction === "restart" ? "Restart" : "Shut down"
+        Kit.SgCountdownRing { value: root.confirmLeft; total: root.confirmTotal }
+        Column {
+          width: parent.width
+          spacing: 6
+          Text {
+            width: parent.width
+            text: confirmFace.verb + " " + root.hostLabel + "?"
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: Kit.SgTheme.text
+            font.family: Kit.SgTheme.font
+            font.pixelSize: 17
+            font.weight: Font.Medium
+            font.letterSpacing: -0.17
+          }
+          Text {
+            width: parent.width
+            wrapMode: Text.Wrap
+            lineHeight: 19
+            lineHeightMode: Text.FixedHeight
+            text: root.hostLabel + (root.confirmAction === "restart" ? " restarts" : " shuts down") + " in " + root.confirmLeft + (root.confirmLeft === 1 ? " second." : " seconds.") + " Open apps are closed first."
+            textFormat: Text.PlainText
+            color: Kit.SgTheme.muted
+            font.family: Kit.SgTheme.font
+            font.pixelSize: 13
+          }
+        }
+        Row {
+          anchors.right: parent.right
+          spacing: 8
+          Kit.SgButton { kind: "secondary"; text: "Cancel"; onClicked: root.cancelConfirm() }
+          Kit.SgButton { kind: "primary"; text: confirmFace.verb + " now"; onClicked: root.confirmNow() }
+        }
+      }
+
+      // ---------------- System (Paper T8) ----------------
+      Column {
+        id: systemFace
+        visible: root.face === "system"
+        width: parent.width
+        spacing: 16
+        readonly property var cores: String(root.sys.cores || "").split(",").filter(function(v) { return v !== "" }).map(Number)
+
+        Kit.SgCardHeader { width: parent.width; title: "System"; meta: root.sys.temp ? root.sys.temp + "°C" : "" }
+        Item {
+          width: parent.width
+          height: 56
+          Kit.SgBigValue {
+            anchors.bottom: parent.bottom
+            width: parent.width - bars.width - 16
+            label: "Processor"
+            value: root.sys.cpu !== undefined ? root.sys.cpu + "%" : "–"
+          }
           Row {
-            id: profileRow
-            width: parent.width
-            spacing: Style.space(2)
-
-            readonly property real cellWidth: root.profiles.length > 0
-              ? (width - spacing * (root.profiles.length - 1)) / root.profiles.length
-              : 0
-
+            id: bars
+            anchors.right: parent.right
+            height: 56
+            spacing: 12
             Repeater {
-              model: root.profiles
-              Button {
-                required property var modelData
+              model: 8
+              Rectangle {
                 required property int index
-                width: profileRow.cellWidth
-                iconText: root.profileIcon(String(modelData))
-                iconSize: Style.font.title
-                text: String(modelData).charAt(0).toUpperCase() + String(modelData).slice(1)
-                fontSize: Style.font.bodySmall
-                foreground: root.barInk
-                fontFamily: root.bar.fontFamily
-                horizontalPadding: Style.spacing.controlPaddingX
-                verticalPadding: Style.spacing.controlPaddingY + Style.space(1)
-                bordered: false
-                active: root.activeProfile === modelData
-                hasCursor: root.cursorActive && root.profileIndex === index
-                onClicked: root.setProfile(modelData)
-                onHovered: function(h) {
-                  if (h) {
-                    root.cursorActive = true
-                    root.profileIndex = index
-                  }
+                width: 8
+                height: 56
+                radius: 4
+                color: Kit.SgTheme.hairline
+                Rectangle {
+                  readonly property real v: systemFace.cores.length > index ? systemFace.cores[index] / 100 : 0
+                  anchors.bottom: parent.bottom
+                  width: 8
+                  height: Math.max(8, Math.round(56 * Math.min(1, v)))
+                  radius: 4
+                  color: Kit.SgTheme.ink
                 }
               }
             }
           }
+        }
+        Column {
+          width: parent.width
+          spacing: 8
+          Item {
+            width: parent.width
+            height: 18
+            Text { anchors.verticalCenter: parent.verticalCenter; text: "Memory"; color: Kit.SgTheme.textSoft; font.family: Kit.SgTheme.font; font.pixelSize: 13; font.weight: Font.Medium }
+            Text {
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              text: root.sys.memTotal ? root.sys.memUsed + " of " + root.sys.memTotal + " GB" : ""
+              color: Kit.SgTheme.muted
+              font.family: Kit.SgTheme.mono
+              font.pixelSize: 12
+            }
+          }
+          Kit.SgMeter { width: parent.width; value: root.sys.memTotal ? Number(root.sys.memUsed) / Number(root.sys.memTotal) : 0 }
+        }
+        Kit.SgSeparator {}
+        Row {
+          width: parent.width
+          spacing: 16
+          Repeater {
+            model: [{ icon: "arrowDown", key: "down", label: "Down" }, { icon: "arrowUp", key: "up", label: "Up" }]
+            Row {
+              required property var modelData
+              width: (systemFace.width - 16) / 2
+              spacing: 8
+              Kit.SgIcon { anchors.verticalCenter: parent.verticalCenter; name: modelData.icon }
+              Column {
+                Text { text: root.sys[modelData.key] !== undefined ? root.rate(root.sys[modelData.key]) : "–"; color: Kit.SgTheme.text; font.family: Kit.SgTheme.mono; font.pixelSize: 13; font.weight: Font.Medium }
+                Text { text: modelData.label; color: Kit.SgTheme.faint; font.family: Kit.SgTheme.font; font.pixelSize: 12 }
+              }
+            }
           }
         }
       }
     }
   }
 
-  component FloodLabels: Item {
-    property color ink: root.barInk
-
-    Row {
-      x: Style.space(16)
-      y: Style.space(14)
-      spacing: Style.space(8)
-      Text {
-        visible: root.pluggedIn
-        text: "󱐋"
-        color: ink
-        font.family: Style.font.family
-        font.pixelSize: Style.font.body + 1
-        anchors.verticalCenter: parent.verticalCenter
-      }
-      Text {
-        readonly property string state: root.chargingNow ? "CHARGING" : root.chargeThresholdActive ? "HOLDING AT LIMIT" : root.pluggedIn ? "PLUGGED IN" : root.lowBattery ? "LOW BATTERY" : "ON BATTERY"
-        text: Motion.PanelMotion.tide ? state.charAt(0) + state.slice(1).toLowerCase() : state
-        color: ink
-        font.family: root.bar.fontFamily
-        font.pixelSize: Motion.PanelMotion.tide ? Style.space(13) : Style.font.bodySmall + 1
-        font.weight: Motion.PanelMotion.tide ? Font.Medium : Font.Bold
-        font.letterSpacing: Motion.PanelMotion.tide ? 0 : 0.6
-        anchors.verticalCenter: parent.verticalCenter
-      }
-      Text {
-        text: root.floodSubline()
-        color: Qt.rgba(ink.r, ink.g, ink.b, 0.72)
-        font.family: root.bar.fontFamily
-        font.pixelSize: Style.font.bodySmall + 1
-        anchors.verticalCenter: parent.verticalCenter
-      }
-    }
-
-    Text {
-      x: Style.space(14)
-      anchors.bottom: parent.bottom
-      anchors.bottomMargin: Style.space(4)
-      text: Math.round(root.batteryFraction * 100) + "%"
-      color: ink
-      font.family: root.bar.fontFamily
-      font.pixelSize: Math.round(Style.font.displayLarge * 2.4)
-      font.weight: Motion.PanelMotion.tide ? Font.ExtraLight : Font.ExtraBold
-      font.letterSpacing: -2
-    }
-  }
-
-  component InfoPair: Row {
-    property string label: ""
-    property string value: ""
-
-    width: parent.width
-    spacing: Style.space(8)
-
-    InfoLabel { text: label }
-    Item { width: Math.max(0, parent.width - parent.children[0].implicitWidth - parent.children[2].implicitWidth - parent.spacing * 2); height: 1 }
-    InfoValue { text: value }
-  }
-
-  component InfoLabel: Text {
+  component SectionLabel: Text {
+    x: 8
     textFormat: Text.PlainText
-    color: root.barInk
-    opacity: 0.6
-    font.family: root.bar.fontFamily
-    font.pixelSize: Style.font.bodySmall
-  }
-
-  component InfoValue: Text {
-    textFormat: Text.PlainText
-    color: root.barInk
-    font.family: root.bar.fontFamily
-    font.pixelSize: Style.font.bodySmall
+    color: Kit.SgTheme.faint
+    font.family: Kit.SgTheme.font
+    font.pixelSize: 12
+    font.weight: Font.Medium
   }
 }

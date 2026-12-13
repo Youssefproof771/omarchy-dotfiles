@@ -3,12 +3,12 @@
 <img src="docs/wordmark.svg" alt="My Omarchy Dotfiles" width="700">
 
 <p><strong>My whole Omarchy desktop, ready to install.</strong><br>
-A frosted rail that wraps the screen as one surface, a quarter-circle control corner, a search-first menu, recessed windows and a fastfetch dashboard.</p>
+Pebble Shell brings the rail, menu, drawers and Settings together in your Omarchy theme.</p>
 
 <p>
 <a href="https://omarchy.org"><img alt="Omarchy 4.0.6+, 4.5 and 4.6" src="https://img.shields.io/badge/omarchy-4.0.6%2B%20%7C%204.5%20%7C%204.6-7AA2F7?style=flat-square"></a>
 <img alt="Hyprland 0.56+" src="https://img.shields.io/badge/hyprland-0.56%2B-1E2330?style=flat-square">
-<img alt="24 plugins" src="https://img.shields.io/badge/shell%20plugins-24-1E2330?style=flat-square">
+<img alt="31 plugins" src="https://img.shields.io/badge/shell%20plugins-31-1E2330?style=flat-square">
 <img alt="Backs up first" src="https://img.shields.io/badge/installer-backs%20up%20first-1E2330?style=flat-square">
 <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-1E2330?style=flat-square"></a>
 </p>
@@ -21,9 +21,9 @@ A frosted rail that wraps the screen as one surface, a quarter-circle control co
 
 <table align="center">
 <tr>
-<td align="center" width="33%"><h3>One surface</h3>Pebble Shell: the left rail and the screen frame are one frosted piece. Drawers and the menu grow out of it instead of floating on top.</td>
+<td align="center" width="33%"><h3>One surface</h3>The rail and frame share one frosted surface. Move the rail to any edge from Settings.</td>
 <td align="center" width="33%"><h3>Everything close</h3>A quarter-circle corner for brightness, volume, mic and toggles, a search-first menu on Super + Space, and drawers for Wi-Fi, sound, power and more.</td>
-<td align="center" width="33%"><h3>Tuned look</h3>Glass and Depth sliders for blur and recessed windows, macOS-style motion, and a theme picker that re-themes everything in one click.</td>
+<td align="center" width="33%"><h3>Tuned look</h3>Shape links the corners of your windows, panels and controls. Adjust blur and depth in Studio or pick a new theme in Settings.</td>
 </tr>
 </table>
 
@@ -48,11 +48,28 @@ The usage drawer's banked-reset button ships for Codex only.
 
 Most of it was made by describing what I wanted to Claude Code, having it show me ten or more takes, then iterating on the one I liked.
 
+## Pebble Settings
+
+Open **Studio → Settings** or press **Super + Space**, then **Ctrl + ,** for Quick controls. The sound and brightness sliders use the same controls as the rail. Follow a link to a drawer and use its back arrow or **Alt + Left** to return.
+
+<p align="center"><img src="docs/quick-controls.png" alt="Pebble Settings showing sound, brightness, network, Bluetooth and power controls" width="820"><br><sub>Quick controls with sample readings</sub></p>
+
+| To change | Where to go |
+|---|---|
+| Theme, wallpaper or font | Settings → Appearance |
+| Window depth, transparency or corners | Settings → Windows → Depth, Material or Shape |
+| Rail position and layout | Settings → Rail |
+| Animations and touchpad gestures | Settings → Motion with Tricky Tiles installed |
+| Brightness, night light and display information | Settings → Display |
+| A command, app or open window | **Ctrl + K** inside the menu |
+
+Already using Pebble? [Update your existing install](#update-pebble).
+
 ## What you get
 
 <table>
 <tr>
-<td width="50%" valign="top"><strong>Pebble Shell.</strong><br>The bar is a rail down the left edge that joins the screen frame, blurred as one surface so there's no seam. Workspaces, clock, weather and tray live in it.</td>
+<td width="50%" valign="top"><strong>Pebble Shell.</strong><br>The bar starts as a rail down the left edge that joins the screen frame, blurred as one surface so there's no seam. Workspaces, clock, weather and tray live in it.</td>
 <td width="50%" valign="top"><strong>Control corner.</strong><br>A quarter-circle drawer out of the rail's bottom corner: brightness, volume and mic as arcs, quick toggles, battery and power profile.</td>
 </tr>
 <tr>
@@ -71,11 +88,12 @@ Most of it was made by describing what I wanted to Claude Code, having it show m
 
 | Plugin | What it does |
 |---|---|
-| `denon.shell` | Pebble Shell: the left rail and screen frame as one frosted surface. This is the bar. |
+| `denon.shell` | The rail and screen frame share a frosted surface. This is the bar. |
 | `denon.bar` | Shared drawer and motion code the other panels use (also works as a floating pill bar on its own). |
 | `denon.corner` | Quarter-circle drawer out of the rail's bottom corner: brightness, volume, mic, toggles, battery. |
 | `denon.menu` | Search-first desktop menu (Super + Space). |
-| `denon.studio` | One drawer for the look: Glass, Depth, Tricky Tiles and display. |
+| `denon.studio` | Glass, Depth, rail controls and a shortcut to Settings. |
+| `denon.settings` | Nine searchable pages for appearance, machine controls and system information. |
 | `denon.glass` | Opacity, blur and backdrop controls. |
 | `denon.recess` | Depth: recessed or raised windows, tuned separately for light and dark themes. |
 | `denon.workspaces`, `denon.clock`, `denon.weather`, `denon.tray`, `denon.indicators` | Restyled bar widgets. |
@@ -87,7 +105,9 @@ Most of it was made by describing what I wanted to Claude Code, having it show m
 | `denon.audio`, `denon.network`, `denon.bluetooth`, `denon.power`, `denon.monitor`, `denon.touchpad` | Drawers for sound, Wi-Fi, Bluetooth, power, display and touchpad. |
 | `denon.notifications`, `denon.osd`, `denon.polkit`, `denon.battery` | Notifications, on-screen display, password prompt and low-battery warning, restyled to match. |
 | `denon.agents` | Claude Code and Codex usage limits in the bar. Uses your own signed-in CLIs. |
-| `denon.dropbox` | Dropbox sync status. Only useful if you use Dropbox. |
+| `denon.about`, `denon.apps` | Machine details and an app grid. Run `omarchy-shell denon.apps grid` to open the grid. |
+| `denon.clipboard`, `denon.emojis`, `denon.image-picker`, `denon.reminders` | Clipboard history, emoji, wallpaper and reminder pickers. |
+| `denon.dropbox` | Optional sync status. Left off the default rail. |
 
 **Installed from their own repos** by `install.sh`:
 
@@ -104,7 +124,7 @@ Most of it was made by describing what I wanted to Claude Code, having it show m
 
 ## Themes
 
-The screenshots use two themes. Their wallpapers come with them.
+The desktop screenshots use these themes and their included wallpapers.
 
 - **Artzen** by tahfizhabib: `omarchy theme install https://github.com/tahfizhabib/omarchy-artzen-theme`
 - **Arc Blueberry** by vale-c: `omarchy theme install https://github.com/vale-c/omarchy-arc-blueberry`
@@ -121,7 +141,28 @@ cd omarchy-dotfiles
 
 The script lists what it will change and asks once. Everything it replaces is copied to `~/.config/omarchy-dotfiles-backup/<time>/` first. It never touches `hypr/monitors.lua`.
 
-Then log out and back in, or run `hyprctl reload && omarchy restart shell`.
+The installer reloads Hyprland and restarts the shell. If a previous session is still showing the old UI, log out and back in.
+
+## Update Pebble
+
+From the folder where you cloned this repo, on the `main` branch, run the following commands.
+
+```bash
+git pull --ff-only
+./install.sh
+```
+
+Review your local changes first. The installer replaces the bundled plugins, shell layout and listed configs. Compare custom keybindings and bar edits with the backup it prints afterwards. Your monitor file and existing dock settings are preserved. The four external plugins update separately during the install.
+
+### Optional GTK styling
+
+Use `./install.sh --gtk` on a fresh install or update to apply Pebble colors, selected rows and Shape corners to GTK 3 and GTK 4 apps. Regular installs leave GTK alone. To opt in after installing, without reinstalling the desktop, use the standalone helper.
+
+```bash
+python3 ~/.local/share/omarchy-shape/pebble_gtk.py --enable
+```
+
+Pebble adds an import before your existing `gtk.css` rules, writes `omarchy-pebble.css` and refreshes it with a theme hook and on Shape saves. Use `--disable` in place of `--enable` to remove the import, generated styles and hook. Reopen running apps to see changes. Some sandboxed and custom-drawn apps ignore these rules.
 
 ### Installing with an AI agent
 
@@ -206,7 +247,7 @@ chip), and leaves your real shell, config and state alone.
 
 Without it, both say OMARCHY. The big fastfetch logo is Omarchy's own `~/.config/omarchy/branding/about.txt`, so replace that file to change the logo.
 
-**Bar layout.** `~/.config/omarchy/shell.json` decides which widgets sit where. Remove any you don't want (for example `denon.dropbox` or `denon.agents`).
+**Bar layout.** `~/.config/omarchy/shell.json` decides which widgets sit where. Remove any widgets you don't want, such as `denon.agents`.
 
 **Look.** Open the Studio drawer in the bar to change glass, depth and motion. Its panels write `hypr/glass.lua` and `hypr/recessed_windows.lua` for you.
 
@@ -216,11 +257,14 @@ Without it, both say OMARCHY. The big fastfetch logo is Omarchy's own `~/.config
 ./uninstall.sh
 ```
 
-It lists what it will do and asks once. Every file the installer replaced comes back from the first backup in `~/.config/omarchy-dotfiles-backup/`, and everything it added is removed. The dots as they were are kept in a new `...-uninstall` folder there, so you can change your mind. Hello Lock, Theme Studio, Tricky Tiles and Softly stay installed; the script prints the commands to remove them. `./uninstall.sh --list` only shows the plan.
+It lists what it will do and asks once. Each bundled path comes back from its first install backup in `~/.config/omarchy-dotfiles-backup/`. Paths that had no original are removed. The optional GTK integration is removed too. Preferences you saved later, including custom Shape presets, stay in your home folder. The dots as they were are kept in a new `...-uninstall` folder there, so you can change your mind. Hello Lock, Theme Studio, Tricky Tiles and Softly stay installed; the script prints the commands to remove them. `./uninstall.sh --list` only shows the plan.
 
 By hand instead: copy the files from `~/.config/omarchy-dotfiles-backup/<time>/` back into your home folder, then run `hyprctl reload && omarchy restart shell`. To drop a single plugin: `omarchy plugin disable <id>`.
 
 ## Notes
+
+- This update was checked on Omarchy 4.5. It carries forward the 4.6 dock, menu, gesture and multi-monitor compatibility changes. The full desktop still needs a fresh 4.6 session check.
+- The clipboard picker uses Omarchy’s capture scripts and existing local history file. The Wi-Fi password copy action marks the clipboard as sensitive.
 
 - Built and used on one laptop (Zenbook 14), on Omarchy 4.0.6 and then 4.5.0. The 4.5 per-monitor workspace indicator is tested against a virtual second monitor with `tests/multi-monitor-workspaces.sh`; multiple physical monitors are still worth a quick look.
 - If a second monitor has no marked workspace after updating, the installed widget is probably stale: re-run `./install.sh` (it backs up first) and restart the shell. The pre-4.5 widget only knows workspaces 1–10, so a monitor on 11–20 shows no active chip.

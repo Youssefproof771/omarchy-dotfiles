@@ -137,6 +137,20 @@ function stringHint(hints, name) {
   return ""
 }
 
+// The freedesktop `value` hint (0..100): a progress bar on the card. -1 when
+// absent or not a number.
+function normalizeProgress(value) {
+  if (value === undefined || value === null || value === "") return -1
+  var n = Number(value)
+  if (!isFinite(n) || n < 0) return -1
+  return Math.round(Math.min(100, n))
+}
+
+function progressFromHints(hints) {
+  var raw = stringHint(hints, "value")
+  return raw === "" ? -1 : normalizeProgress(raw)
+}
+
 function glyphFromHints(hints) {
   return stringHint(hints, "omarchy-glyph")
 }
@@ -261,6 +275,7 @@ function snapshotOf(notification, timestamp) {
     glyph: glyphFromHints(n.hints),
     execArgv: execArgvFromHints(n.hints),
     execActions: execActionsFromHints(n.hints),
+    progress: progressFromHints(n.hints),
     urgency: n.urgency,
     expireTimeout: expireTimeout,
     timestamp: timestamp === undefined ? Date.now() : timestamp
@@ -269,7 +284,7 @@ function snapshotOf(notification, timestamp) {
 
 // Everything the popup card draws, and therefore everything an in-place
 // update has to write through to the row and its file.
-var POPUP_ROLES = ["app", "appIcon", "summary", "body", "image", "glyph", "execArgv", "execActions", "urgency", "expireTimeout"]
+var POPUP_ROLES = ["app", "appIcon", "summary", "body", "image", "glyph", "execArgv", "execActions", "progress", "urgency", "expireTimeout"]
 
 function popupRoles() {
   return POPUP_ROLES
@@ -318,6 +333,7 @@ function historyEntry(value, normalUrgency) {
       var actions = parseExecActions(e.execActions)
       return actions ? JSON.stringify(actions) : ""
     })(),
+    progress: normalizeProgress(e.progress),
     urgency: typeof e.urgency === "number" ? e.urgency : normalUrgency,
     expireTimeout: 0,
     timestamp: e.timestamp || 0
