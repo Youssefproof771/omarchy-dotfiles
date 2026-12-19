@@ -8,7 +8,7 @@
           "id": "omarchy.keyboard-layout"
         },
         {
-          "format": "ddd, MMM d  \u00b7  h:mm AP",
+          "format": "ddd, MMM d  ·  h:mm AP",
           "formatAlt": "d MMMM 'W'ww yyyy",
           "id": "denon.clock",
           "verticalFormat": "h\nmm\nAP"
@@ -20,6 +20,8 @@
           "id": "omarchy.system-update"
         }
       ],
+      "centerBegin": [],
+      "centerEnd": [],
       "left": [
         {
           "id": "denon.agents"
@@ -58,39 +60,47 @@
           "id": "io.github.denonmaryland.theme-studio"
         },
         {
+          "hidden": true,
           "hotkey": "Alt_R",
-          "id": "io.github.denonmaryland.softly",
-          "hidden": true
+          "id": "io.github.denonmaryland.softly"
         },
         {
-          "id": "denon.network",
-          "hidden": true
+          "hidden": true,
+          "id": "denon.network"
         },
         {
-          "id": "denon.bluetooth",
-          "hidden": true
+          "hidden": true,
+          "id": "denon.bluetooth"
         },
         {
-          "id": "denon.audio",
-          "hidden": true
+          "id": "omarchy.mv7plus"
         },
         {
-          "id": "denon.power",
-          "hidden": true
+          "hidden": true,
+          "id": "denon.audio"
         },
         {
+          "hidden": true,
+          "id": "denon.dropbox"
+        },
+        {
+          "hidden": true,
+          "id": "denon.power"
+        },
+        {
+          "alwaysShow": true,
           "id": "denon.indicators",
           "items": [
             "StayAwake"
-          ],
-          "alwaysShow": true
+          ]
         },
         {
           "id": "denon.corner"
         }
-      ]
+      ],
+      "tray": []
     },
-    "position": "left",
+    "position": "top",
     "transparent": false
   },
   "cloneSourceRestores": [
@@ -117,6 +127,9 @@
     "omarchy.image-picker",
     "omarchy.reminders"
   ],
+  "dock": {
+    "visibility": "hidden"
+  },
   "idle": {
     "lock": 300,
     "screensaver": 150

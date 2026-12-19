@@ -100,7 +100,7 @@ end
 
 -- flea --default: begin. Written by `flea --default`; `flea --default off` removes the block whole.
 -- Only when flea is installed; otherwise Omarchy's file manager keys stay.
-if os.execute("command -v flea >/dev/null 2>&1") then
+if o.cmd_present("flea") then
 hl.unbind("SUPER + SHIFT + F")
 o.bind("SUPER + SHIFT + F", "File manager", { launch = 'flea --gui' })
 hl.unbind("SUPER + ALT + SHIFT + F")
@@ -111,3 +111,7 @@ end
 -- flea --picker: begin. Written by `flea --picker`; `flea --picker off` removes the block whole.
 o.window("com.thisisgm.flea.picker", { tag = "+floating-window" })
 -- flea --picker: end.
+
+--Custom Bindings
+o.bind("SUPER + D","Discord", "discord")
+o.bind("SUPER + SHIFT + V","Visual Studio Code", "code")

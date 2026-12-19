@@ -57,6 +57,10 @@ hl.config({
 -- spreads movement more evenly across frames on this 60 Hz panel.
 hl.curve("macEase", { type = "bezier", points = { { 0.25, 1 }, { 0.5, 1 } } })
 hl.curve("macExit", { type = "bezier", points = { { 0.3, 0 }, { 0.8, 0.15 } } })
+-- Menus/panels closing: an ease-in exit (macExit) holds near full opacity for
+-- the first half of the fade, which reads as a delay before the menu reacts.
+-- menuExit starts fading on the very first frame and lands softly instead.
+hl.curve("menuExit", { type = "bezier", points = { { 0.2, 0.6 }, { 0.35, 1 } } })
 local move = 2.8 -- window moves, carousel steps, workspace slides (kept matched)
 
 hl.animation({ leaf = "windows", enabled = true, speed = move, bezier = "macEase" })
@@ -67,9 +71,9 @@ hl.animation({ leaf = "fadeOut", enabled = true, speed = 1.3, bezier = "macExit"
 hl.animation({ leaf = "fade", enabled = true, speed = 2.0, bezier = "macEase" })
 hl.animation({ leaf = "border", enabled = true, speed = 2.5, bezier = "macEase" })
 hl.animation({ leaf = "layersIn", enabled = true, speed = 2.0, bezier = "macEase", style = "fade" })
-hl.animation({ leaf = "layersOut", enabled = true, speed = 1.3, bezier = "macExit", style = "fade" })
+hl.animation({ leaf = "layersOut", enabled = true, speed = 1.2, bezier = "menuExit", style = "fade" })
 hl.animation({ leaf = "fadeLayersIn", enabled = true, speed = 1.6, bezier = "macEase" })
-hl.animation({ leaf = "fadeLayersOut", enabled = true, speed = 1.1, bezier = "macExit" })
+hl.animation({ leaf = "fadeLayersOut", enabled = true, speed = 1.2, bezier = "menuExit" })
 -- Workspaces stay vertical and match window movement, as before.
 hl.animation({ leaf = "workspaces", enabled = true, speed = move, bezier = "macEase", style = "slidevert" })
 hl.animation({ leaf = "specialWorkspace", enabled = true, speed = move, bezier = "macEase", style = "slidevert" })
@@ -173,3 +177,12 @@ do local p = os.getenv("HOME") .. "/.config/hypr/glass.lua"; local f = io.open(p
 -- Glass surfaces: also frost xdg popups (tray menus and other bar flyouts that
 -- open as popups); same 0.5 threshold so only the painted card blurs.
 hl.config({ decoration = { blur = { popups = true, popups_ignorealpha = 0.5 } } })
+
+-- Workaround for Hyprland 0.56.2 crashing in its hyprcursor path on Omarchy 4.5.0
+-- (null cursor surface -> cairo_image_surface_get_stride segfault).
+-- Upstream: omarchy#16941 / omarchy#17315. Remove once Hyprland >= 0.57 ships.
+hl.config({
+  cursor = {
+    enable_hyprcursor = false,
+  },
+})
