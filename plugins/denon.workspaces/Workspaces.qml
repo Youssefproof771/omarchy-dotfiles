@@ -27,12 +27,11 @@ BarWidget {
   // Omarchy 4.5 gives every monitor its own workspaces 1-10, numbered by
   // Hyprland in a block of ten per monitor (1-10, 11-20, ...; see 4.5's
   // default/hypr/monitor-workspaces.lua), and records each connector's block
-  // in ~/.local/state/omarchy/monitor-workspaces. While that file lists any
+  // in ~/.local/state/omarchy/monitor-workspaces (4.6: monitors/workspaces). While that file lists any
   // monitor, each bar shows its own monitor's block, labelled 1-10, as the
   // 4.5 bar does. Without it (Omarchy 4.0.6) the widget keeps showing
   // workspaces 1-10 and the focused one, exactly as before.
   readonly property int slots: 10
-  property var blocks: ({})
   readonly property bool perMonitor: Object.keys(root.blocks).length > 0
 
   readonly property var monitor: {
@@ -42,7 +41,7 @@ BarWidget {
   }
   readonly property string monitorName: root.monitor ? root.monitor.name : ""
 
-  function readBlocks(text) {
+  function parseBlocks(text) {
     var next = {}
     var lines = String(text || "").split("\n")
     for (var i = 0; i < lines.length; i++) {
@@ -50,17 +49,34 @@ BarWidget {
       var block = parseInt(fields[0], 10)
       if (fields.length >= 3 && fields[1] !== "" && !isNaN(block)) next[fields[1]] = block
     }
-    root.blocks = next
+    return next
   }
+
+  // Omarchy 4.6 moved the file to monitors/workspaces. Read that one first and
+  // fall back to 4.5's, so one a 4.5 install left behind can't win on 4.6.
+  readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/omarchy"
+  property var currentBlocks: ({})
+  property var legacyBlocks: ({})
+  readonly property var blocks: Object.keys(root.currentBlocks).length > 0 ? root.currentBlocks : root.legacyBlocks
 
   FileView {
     id: blocksFile
-    path: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/omarchy/monitor-workspaces"
+    path: root.stateDir + "/monitors/workspaces"
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
-    onLoaded: root.readBlocks(text())
-    onLoadFailed: root.readBlocks("")
+    onLoaded: root.currentBlocks = root.parseBlocks(text())
+    onLoadFailed: root.currentBlocks = ({})
+  }
+
+  FileView {
+    id: legacyBlocksFile
+    path: root.stateDir + "/monitor-workspaces"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.legacyBlocks = root.parseBlocks(text())
+    onLoadFailed: root.legacyBlocks = ({})
   }
 
   function blockOf(id) {
@@ -220,6 +236,7 @@ BarWidget {
   // the one instance that owns the IPC target is enough.
   function refresh() {
     blocksFile.reload()
+    legacyBlocksFile.reload()
     Hyprland.refreshMonitors()
     Hyprland.refreshWorkspaces()
   }

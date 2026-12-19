@@ -104,6 +104,8 @@ require("default.hypr.helpers")
 require("default.hypr.monitor-workspaces")
 require("default.hypr.looknfeel")
 require("default.hypr.windows")
+-- Hyprland's own news and donation windows would cover the rail.
+hl.config({ ecosystem = { no_donation_nag = true, no_update_news = true } })
 LUA
 
 hypr_pid=""
