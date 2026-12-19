@@ -126,6 +126,15 @@ hl.layer_rule({
   ignore_alpha = 0.5,
 })
 
+-- Panels animate themselves. Hyprland's layer fade on top made them open late
+-- and dim, and delayed their blur.
+hl.layer_rule({
+  name = "denon-panels-own-motion",
+  match = { namespace = "^denon-bar-panel$" },
+  no_anim = true,
+  animation = "none",
+})
+
 -- Pebble Shell: drawers and the menu attach to the rail/frame, so they
 -- frost the wallpaper like the shell does (xray) instead of the window behind
 -- them; otherwise each neck showed a tone step against the rail.

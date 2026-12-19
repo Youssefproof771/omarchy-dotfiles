@@ -27,6 +27,10 @@ PanelWindow {
     // Damping ratio: 1 settles without overshoot, below 1 overshoots a little.
     property real ratio: 1
     property bool active: true
+    // Longest step one frame may take. After a slow frame (mapping the window,
+    // first paint of a panel) the motion carries on from where it was, a
+    // moment late, instead of jumping ahead to catch up.
+    property real maxStep: 1 / 50
     // Rest thresholds, in the value's own units (px by default).
     property real epsilon: 0.05
 
@@ -57,7 +61,7 @@ PanelWindow {
 
     FrameAnimation {
       running: spring.active && spring.moving
-      onTriggered: spring.step(Math.min(frameTime > 0 ? frameTime : 1 / 60, 1 / 30))
+      onTriggered: spring.step(Math.min(frameTime > 0 ? frameTime : 1 / 60, spring.maxStep))
     }
   }
 
@@ -69,7 +73,15 @@ PanelWindow {
   property bool focusPrimed: false
   // Where the reveal is heading (1 open, 0 closed); `reveal` springs after it.
   property real revealTarget: 0
+  // Opening waits until the window is on screen, so the first part of the
+  // motion isn't spent before anything can be seen. mapTimeout is only a
+  // safety net: a panel must open even if that signal never comes.
+  property bool mapped: false
   readonly property real reveal: revealSpring.value
+  // Hyprland only frosts pixels above its ignore_alpha (0.5), so a surface
+  // that fades in slowly gets its blur late, as a pop. Fill it early and let
+  // the growth, not the fade, carry the motion.
+  readonly property real surfaceAlpha: Math.max(0, Math.min(1, reveal * 4))
   property real incomingAlpha: 1
   property real outgoingAlpha: 0
   readonly property bool cardHovered: cardHover.hovered
@@ -128,6 +140,8 @@ PanelWindow {
     if (switching) contentFade.start()
     shown = true
     revealTarget = 1
+    if (backingWindowVisible) mapped = true
+    else if (!mapped) mapTimeout.restart()
     Qt.callLater(function() { host.ready = true })
     if (!hover) primeFocus()
     else if (!switching) { focusEnabled = false; focusTimer.stop() }
@@ -147,28 +161,32 @@ PanelWindow {
     shown = false
     revealTarget = 0
   }
-  onBackingWindowVisibleChanged: if (backingWindowVisible && shown && focusEnabled) primeFocus()
+  onBackingWindowVisibleChanged: {
+    mapped = backingWindowVisible
+    if (backingWindowVisible && shown && focusEnabled) primeFocus()
+  }
   // Open and close are springs, so a panel closed while still opening (or
   // reopened while closing) turns around from where it is, at the speed it
   // has, instead of restarting a tween. The drawer and rail move together.
   // Critical damping keeps text and the frame edge from bouncing past rest.
   Spring {
     id: revealSpring
-    to: host.revealTarget
+    to: host.mapped ? host.revealTarget : 0
     active: !!host.panel
     epsilon: 0.002
-    stiffness: host.shown ? 820 : 1550
+    stiffness: host.shown ? 520 : 900
     ratio: 1
   }
   FrameAnimation {
     running: PanelMotion.profiling
     onTriggered: if (frameTime > 0) PanelMotion.recordFrame(frameTime * 1000)
   }
+  Timer { id: mapTimeout; interval: 120; onTriggered: if (host.shown) host.mapped = true }
   Timer { id: focusTimer; interval: 75; onTriggered: host.focusPrimed = true }
   ParallelAnimation {
     id: contentFade
-    NumberAnimation { target: host; property: "incomingAlpha"; to: 1; duration: Style.duration(160); easing.type: Easing.OutCubic }
-    NumberAnimation { target: host; property: "outgoingAlpha"; to: 0; duration: Style.duration(105); easing.type: Easing.OutCubic }
+    NumberAnimation { target: host; property: "incomingAlpha"; to: 1; duration: Style.duration(210); easing.type: Easing.OutCubic }
+    NumberAnimation { target: host; property: "outgoingAlpha"; to: 0; duration: Style.duration(140); easing.type: Easing.OutCubic }
     onFinished: host.releaseOutgoing()
   }
 
@@ -246,7 +264,7 @@ PanelWindow {
     visible: host.fan
     anchors.fill: parent
     preferredRendererType: Shape.CurveRenderer
-    opacity: Math.min(1, host.reveal * 1.6)
+    opacity: host.surfaceAlpha
     readonly property real fr: card.width
     readonly property real fn: host.panel ? host.panel.neck + 6 : 24
     // The quarter circle's corner (the screen corner it grows from) and the
@@ -280,7 +298,7 @@ PanelWindow {
     visible: host.attached && !host.fan && host.railVertical
     anchors.fill: parent
     preferredRendererType: Shape.CurveRenderer
-    opacity: Math.min(1, host.reveal * 1.6)
+    opacity: host.surfaceAlpha
     readonly property real dx: card.x
     readonly property real dy: card.y
     readonly property real dw: card.width
@@ -315,7 +333,7 @@ PanelWindow {
     visible: host.attached && !host.fan && !host.railVertical
     anchors.fill: parent
     preferredRendererType: Shape.CurveRenderer
-    opacity: Math.min(1, host.reveal * 1.6)
+    opacity: host.surfaceAlpha
     readonly property real dx: card.x
     readonly property real dy: card.y
     readonly property real dw: card.width
@@ -343,10 +361,10 @@ PanelWindow {
   }
 
   // Preserve momentum across a switch and when late content changes size.
-  Spring { id: cardX; to: host.panel ? host.panel.cardOrigin.x : 0; active: host.ready; stiffness: 720; ratio: 1 }
-  Spring { id: cardY; to: host.panel ? host.panel.cardOrigin.y : 0; active: host.ready; stiffness: 720; ratio: 1 }
-  Spring { id: cardW; to: host.panel ? host.panel.contentWidth : 1; active: host.ready; stiffness: 720; ratio: 1 }
-  Spring { id: cardH; to: host.panel ? host.panel.contentHeight : 1; active: host.ready; stiffness: 720; ratio: 1 }
+  Spring { id: cardX; to: host.panel ? host.panel.cardOrigin.x : 0; active: host.ready; stiffness: 480; ratio: 1 }
+  Spring { id: cardY; to: host.panel ? host.panel.cardOrigin.y : 0; active: host.ready; stiffness: 480; ratio: 1 }
+  Spring { id: cardW; to: host.panel ? host.panel.contentWidth : 1; active: host.ready; stiffness: 480; ratio: 1 }
+  Spring { id: cardH; to: host.panel ? host.panel.contentHeight : 1; active: host.ready; stiffness: 480; ratio: 1 }
 
   BorderSurface {
     id: card
